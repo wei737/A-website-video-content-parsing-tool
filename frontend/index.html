@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>BiliNote · B站视频智能总结</title>
+  <title>BiliNote · 全平台视频多模态智能总结</title>
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
@@ -86,7 +86,7 @@
             </div>
             <h1 class="hero-title">把长视频压缩成一份好读的知识文档</h1>
             <p class="hero-desc">
-              粘贴任意 B 站网页端视频链接，自动结合字幕、语音转写与关键画面（PPT/图表/公式），生成带可点击时间空降的结构化总结。
+              深度适配 B 站（AI字幕 / 多P / 直连），同时支持 YouTube、抖音、TikTok、小红书、Vimeo、X 等主流视频站；融合字幕、语音转写与关键帧识图，生成带时间空降的结构化笔记。
             </p>
 
             <!-- URL Input Bar -->
@@ -97,7 +97,7 @@
                   type="text"
                   id="videoUrlInput"
                   class="url-input"
-                  placeholder="粘贴 B 站视频链接（支持 bilibili.com/video/BV... 或 b23.tv 短链）"
+                  placeholder="粘贴视频链接（支持 B站 / YouTube / 抖音 / TikTok / 小红书 / Vimeo 等）"
                   autocomplete="off"
                   required
                 />
@@ -314,7 +314,7 @@
               <aside class="chapter-rail" id="chapterRail">
                 <div class="rail-header">
                   <span>章节空降导航</span>
-                  <small>点击跳转 B 站</small>
+                  <small>点击跳转原视频</small>
                 </div>
                 <div class="chapter-list" id="chapterList">
                   <div class="rail-empty">暂无章节目录</div>
@@ -490,20 +490,36 @@
         <div class="test-result hidden" id="testAsrResult"></div>
       </section>
 
-      <!-- Section 4: Bilibili Cookie -->
+      <!-- Section 4: Platform Credentials & Network -->
       <section class="cfg-section">
         <div class="cfg-section-head">
-          <h3>4. B 站登录凭据（可选）</h3>
+          <h3>4. 平台凭据与网络代理（可选）</h3>
         </div>
-        <div class="form-field full">
-          <label for="cfgBiliSessdata">SESSDATA Cookie <span class="key-badge" id="sessdataBadge"></span></label>
-          <div class="secret-wrap">
-            <input type="password" id="cfgBiliSessdata" class="input-text secret-input" placeholder="可选：填入后可优先拉取 B 站官方 AI 字幕" autocomplete="off" />
-            <button type="button" class="eye-btn" data-target="cfgBiliSessdata" title="点击切换明文/密文显示">👁</button>
+        <div class="form-grid">
+          <div class="form-field full">
+            <label for="cfgBiliSessdata">B 站 SESSDATA Cookie <span class="key-badge" id="sessdataBadge"></span></label>
+            <div class="secret-wrap">
+              <input type="password" id="cfgBiliSessdata" class="input-text secret-input" placeholder="可选：填入后可优先拉取 B 站官方 AI 字幕" autocomplete="off" />
+              <button type="button" class="eye-btn" data-target="cfgBiliSessdata" title="点击切换明文/密文显示">👁</button>
+            </div>
+            <p class="field-hint">
+              仅 B 站需要：浏览器登录 B 站 → F12 → Application → Cookies → bilibili.com → 复制 <code>SESSDATA</code>。不填也可通过音频识别正常工作。
+            </p>
           </div>
-          <p class="field-hint">
-            获取方式：浏览器登录 B 站 → 按 F12 打开开发者工具 → Application / 存储 → Cookies → bilibili.com → 复制 <code>SESSDATA</code> 的值。不填也可通过音频识别正常工作。
-          </p>
+          <div class="form-field full">
+            <label for="cfgNetProxy">网络代理地址（访问 YouTube / TikTok / X 时可选）</label>
+            <input type="text" id="cfgNetProxy" class="input-text" placeholder="如 http://127.0.0.1:7890 或 socks5://127.0.0.1:7890（留空直连）" autocomplete="off" />
+          </div>
+          <div class="form-field full">
+            <label class="switch-row" style="margin-bottom: 0;">
+              <input type="checkbox" id="cfgNetBypassBili" checked />
+              <span>B 站直连不走代理（推荐：同时兼顾 B 站满速与外网访问）</span>
+            </label>
+          </div>
+          <div class="form-field full">
+            <label for="cfgNetCookiesFile">通用 Cookies 文件路径（Netscape cookies.txt，可选）</label>
+            <input type="text" id="cfgNetCookiesFile" class="input-text" placeholder="如 D:\tools\cookies.txt（用于需要登录的抖音 / YouTube / 小红书等视频）" autocomplete="off" />
+          </div>
         </div>
       </section>
 
@@ -550,7 +566,7 @@
           <strong id="lightboxTitle"></strong>
           <p id="lightboxDesc"></p>
         </div>
-        <a id="lightboxJump" class="btn-primary btn-sm" href="#" target="_blank" rel="noopener noreferrer">空降 B 站此处 ↗</a>
+        <a id="lightboxJump" class="btn-primary btn-sm" href="#" target="_blank" rel="noopener noreferrer">空降原视频此处 ↗</a>
       </div>
     </div>
   </div>

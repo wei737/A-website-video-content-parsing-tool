@@ -41,7 +41,7 @@ def validate_url(url):
     return parts
 
 
-async def parse_bilibili_url(url: str) -> tuple[str | None, int | None, int]:
+async def parse_bilibili_url(url: str, proxy=None) -> tuple[str | None, int | None, int]:
     url = url.strip()
     if "://" not in url:
         url = "https://" + url
@@ -50,7 +50,7 @@ async def parse_bilibili_url(url: str) -> tuple[str | None, int | None, int]:
         async def guard(request):
             validate_url(str(request.url))
 
-        async with httpx.AsyncClient(follow_redirects=True, max_redirects=6,
+        async with httpx.AsyncClient(proxy=proxy, follow_redirects=True, max_redirects=6,
                                      event_hooks={"request": [guard]}, headers=HEADERS) as client:
             async with client.stream("GET", url) as response:
                 response.raise_for_status()
@@ -65,8 +65,8 @@ async def parse_bilibili_url(url: str) -> tuple[str | None, int | None, int]:
     return match[1], int(match[2]) if match[2] else None, int(page)
 
 
-def client(sessdata):
-    session = httpx.AsyncClient(headers=HEADERS, timeout=15)
+def client(sessdata, proxy=None):
+    session = httpx.AsyncClient(proxy=proxy, headers=HEADERS, timeout=15)
     if sessdata:
         session.cookies.set("SESSDATA", sessdata, domain=".bilibili.com")
     return session
@@ -91,10 +91,12 @@ async def worker(func, *args):
         raise
 
 
-def _extract(url, sessdata, dest=None, fmt=None, subs=False):
+def _extract(url, sessdata, dest=None, fmt=None, subs=False, proxy=None):
     opts = dict(quiet=True, no_warnings=True, cachedir=False, noplaylist=True,
                 socket_timeout=20, retries=2, http_headers=HEADERS.copy(),
                 ffmpeg_location=imageio_ffmpeg.get_ffmpeg_exe(), writesubtitles=subs)
+    if proxy:
+        opts["proxy"] = proxy
     if dest:
         opts.update(format=fmt, outtmpl=str(dest) + ".%(ext)s")
     with yt_dlp.YoutubeDL(opts) as ydl:
@@ -108,11 +110,11 @@ def _extract(url, sessdata, dest=None, fmt=None, subs=False):
         return info
 
 
-async def fetch_video_meta(url, page_override=None, sessdata="") -> VideoMeta:
-    bv, aid, page = await parse_bilibili_url(url)
+async def fetch_video_meta(url, page_override=None, sessdata="", proxy=None) -> VideoMeta:
+    bv, aid, page = await parse_bilibili_url(url, proxy)
     page = page_override or page
     info = {}
-    async with client(sessdata) as session:
+    async with client(sessdata, proxy) as session:
         try:
             data = await fetch(session, "web-interface/view", **({"bvid": bv} if bv else {"aid": aid}))
             pages = [VideoPageItem(**p) for p in data["pages"]]
@@ -124,7 +126,7 @@ async def fetch_video_meta(url, page_override=None, sessdata="") -> VideoMeta:
             owner, cover = data["owner"]["name"], data.get("pic") or ""
             tags = []
         except (httpx.HTTPError, KeyError, TypeError, ValueError):
-            info = await worker(_extract, f"{ROOT}video/{bv or f'av{aid}'}?p={page}", sessdata)
+            info = await worker(_extract, f"{ROOT}video/{bv or f'av{aid}'}?p={page}", sessdata, None, None, False, proxy)
             match = re.search(BV, str(info.get("id")) + " " + str(info.get("webpage_url")))
             bv = match[0] if match else bv
             if not bv:
@@ -177,8 +179,8 @@ def parse_srt(data):
             for a, b, t in re.findall(pattern, data.replace("\r", ""))]
 
 
-async def fetch_subtitles(meta, sessdata=""):
-    async with client(sessdata) as session:
+async def fetch_subtitles(meta, sessdata="", proxy=None):
+    async with client(sessdata, proxy) as session:
         if meta.cid:
             try:
                 images = (await fetch(session, "web-interface/nav"))["wbi_img"]
@@ -196,7 +198,7 @@ async def fetch_subtitles(meta, sessdata=""):
             except (httpx.HTTPError, KeyError, IndexError, ValueError, TypeError):
                 pass
         try:
-            info = await worker(_extract, meta.url, sessdata, None, None, True)
+            info = await worker(_extract, meta.url, sessdata, None, None, True, proxy)
             subs = info.get("subtitles") or {}
             for lang in sorted(subs, key=preference):
                 if lang == "danmaku":
@@ -210,10 +212,10 @@ async def fetch_subtitles(meta, sessdata=""):
     return []
 
 
-async def _download_dash_stream(meta, dest_file: Path, sessdata: str, stream_type: str) -> Path | None:
+async def _download_dash_stream(meta, dest_file: Path, sessdata: str, stream_type: str, proxy=None) -> Path | None:
     if not meta.cid:
         return None
-    async with client(sessdata) as session:
+    async with client(sessdata, proxy) as session:
         images = (await fetch(session, "web-interface/nav"))["wbi_img"]
         params = signed_params(images, bvid=meta.bvid, cid=meta.cid, fnval=16, qn=32)
         data = await fetch(session, "player/wbi/playurl", **params)
@@ -245,7 +247,7 @@ async def _download_dash_stream(meta, dest_file: Path, sessdata: str, stream_typ
 
         for stream_url in urls:
             try:
-                async with httpx.AsyncClient(headers=HEADERS, timeout=httpx.Timeout(30.0, read=120.0), follow_redirects=True) as dl:
+                async with httpx.AsyncClient(proxy=proxy, headers=HEADERS, timeout=httpx.Timeout(30.0, read=120.0), follow_redirects=True) as dl:
                     async with dl.stream("GET", stream_url) as resp:
                         resp.raise_for_status()
                         with dest_file.open("wb") as fh:
@@ -260,22 +262,22 @@ async def _download_dash_stream(meta, dest_file: Path, sessdata: str, stream_typ
     return None
 
 
-async def download_audio(meta, dest_dir, sessdata):
+async def download_audio(meta, dest_dir, sessdata, proxy=None):
     try:
-        direct = await _download_dash_stream(meta, dest_dir / "audio.m4s", sessdata, "audio")
+        direct = await _download_dash_stream(meta, dest_dir / "audio.m4s", sessdata, "audio", proxy)
         if direct:
             return direct
     except Exception:
         pass
-    return await worker(_extract, meta.url, sessdata, dest_dir / "audio", "bestaudio/best")
+    return await worker(_extract, meta.url, sessdata, dest_dir / "audio", "bestaudio/best", False, proxy)
 
 
-async def download_video_for_frames(meta, dest_dir, sessdata):
+async def download_video_for_frames(meta, dest_dir, sessdata, proxy=None):
     try:
-        direct = await _download_dash_stream(meta, dest_dir / "video.m4s", sessdata, "video")
+        direct = await _download_dash_stream(meta, dest_dir / "video.m4s", sessdata, "video", proxy)
         if direct:
             return direct
     except Exception:
         pass
     fmt = "bestvideo[height<=480][ext=mp4]/bestvideo[height<=480]/worstvideo[height>=240]/worst[ext=mp4]/worst"
-    return await worker(_extract, meta.url, sessdata, dest_dir / "video", fmt)
+    return await worker(_extract, meta.url, sessdata, dest_dir / "video", fmt, False, proxy)

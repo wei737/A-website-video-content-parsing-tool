@@ -8,7 +8,8 @@ from openai import AsyncOpenAI
 from PIL import Image, ImageStat
 
 from .audio_asr import ffmpeg
-from .bilibili import build_jump_url, time_str, worker
+from . import providers
+from .bilibili import time_str, worker
 from .config import checked, credentials
 from .models import KeyframeItem
 
@@ -47,7 +48,7 @@ def save_frames(candidates, frames_dir, task_id, meta, limit):
             im.thumbnail((1280, im.height))
             im.convert("RGB").save(frames_dir / name, quality=82)
         result.append(KeyframeItem(index=i, timestamp=t, time_str=time_str(t), filename=name,
-            url=f"/api/tasks/{task_id}/frames/{name}", jump_url=build_jump_url(meta.bvid, meta.page, t)))
+            url=f"/api/tasks/{task_id}/frames/{name}", jump_url=providers.build_jump_url(meta, t)))
     return result
 
 

@@ -3,7 +3,7 @@ import threading
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from . import bilibili, config, desktop, storage
+from . import config, desktop, providers, storage
 from .audio_asr import transcribe_audio
 from .models import CreateTaskRequest
 from .summarizer import generate_summary
@@ -25,7 +25,7 @@ class TaskManager:
 
     async def start_task(self, req: CreateTaskRequest) -> tuple[str, bool]:
         cfg = config.load_config()
-        meta = await bilibili.fetch_video_meta(req.url, req.page, cfg.bilibili.sessdata)
+        meta = await providers.fetch_video_meta(req.url, req.page, cfg)
         if not req.force_refresh and not req.force_asr:
             cached = storage.find_cached_task(meta.bvid, meta.page, req.detail_level, req.enable_vision)
             if (cached and cached.options.enable_audio == req.enable_audio
@@ -35,7 +35,7 @@ class TaskManager:
         task = storage.create_task(meta, req)
         cancel_event = threading.Event()
         self.cancel_events[task.id] = cancel_event
-        self.log(task.id, "parsing", 0, "已解析 B 站链接，等待处理")
+        self.log(task.id, "parsing", 0, f"已解析 {meta.platform_name} 链接，等待处理")
         job = asyncio.create_task(self.run(task, cfg, cancel_event))
         self.active_tasks[task.id] = job
         job.add_done_callback(lambda done: self.finished(task.id, done))
@@ -76,7 +76,6 @@ class TaskManager:
 
     async def run(self, task, cfg, cancel_event: threading.Event | None = None):
         tid, meta, req = task.id, task.meta, task.options
-        cookie = cfg.bilibili.sessdata
         ev = cancel_event or threading.Event()
 
         def emit(*args, **kwargs):
@@ -97,8 +96,8 @@ class TaskManager:
 
         try:
             emit("parsing", 10, f"已获取视频信息：{meta.title}", status="running")
-            emit("subtitle", 12, "跳过字幕，强制转写" if req.force_asr else "正在查找 B 站字幕和 AI 字幕")
-            transcript = [] if req.force_asr else await bilibili.fetch_subtitles(meta, cookie)
+            emit("subtitle", 12, "跳过字幕，强制转写" if req.force_asr else "正在查找人工字幕和自动字幕")
+            transcript = [] if req.force_asr else await providers.fetch_subtitles(meta, cfg)
             source = "subtitle" if transcript else "none"
             emit("subtitle", 27, f"获取到 {len(transcript)} 条字幕")
             folder = storage.get_task_dir(tid)
@@ -109,7 +108,7 @@ class TaskManager:
                 if not transcript and req.enable_audio and cfg.asr.enabled:
                     emit("audio_asr", 28, "下载音频并进行语音识别")
                     try:
-                        audio = await bilibili.download_audio(meta, temp, cookie)
+                        audio = await providers.download_audio(meta, temp, cfg)
                         transcript = await transcribe_audio(
                             audio, temp, cfg.asr, cfg.llm, audio_progress,
                             cancel_event=ev, on_status=audio_status,
@@ -126,7 +125,7 @@ class TaskManager:
                     try:
                         emit("vision", 54, "下载低清视频并提取关键画面")
                         dest = storage.get_frames_dir(tid)
-                        video = await bilibili.download_video_for_frames(meta, temp, cookie)
+                        video = await providers.download_video_for_frames(meta, temp, cfg)
                         frames = await extract_keyframes(video, dest, tid, meta,
                             req.max_frames or cfg.vision.max_frames, cfg.vision.scene_threshold)
                         emit("vision", 60, f"提取到 {len(frames)} 张关键画面")

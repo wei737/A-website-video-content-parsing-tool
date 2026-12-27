@@ -12,7 +12,7 @@ import httpx
 from fastapi.testclient import TestClient
 from PIL import Image, ImageDraw
 
-from backend import bilibili as bili, config, desktop, storage, vision
+from backend import bilibili as bili, config, desktop, providers, storage, vision
 from backend.audio_asr import ffmpeg, transcribe_audio
 from backend.main import app, events, manager
 from backend.models import ASRConfig, CreateTaskRequest, LLMConfig, VideoMeta, VisionConfig
@@ -30,6 +30,39 @@ class Routes(unittest.TestCase):
         tmp = self.enterContext(tempfile.TemporaryDirectory(dir=Path(__file__).parent))
         self.enterContext(patch.object(config, "DATA_DIR", Path(tmp)))
         self.client = self.enterContext(TestClient(app))
+
+    def test_migration(self):
+        tid = storage.create_task(META, REQ).id
+        with storage.connection() as db:
+            db.execute("ALTER TABLE tasks DROP COLUMN platform")
+            db.execute("UPDATE tasks SET meta_json=json_remove(meta_json,'$.platform','$.platform_name'), status='completed'")
+        storage.init_db()
+        storage.init_db()
+        self.assertEqual(storage.get_task(tid).meta.platform, "bilibili")
+        self.assertEqual(storage.list_tasks()[0].platform, "bilibili")
+        with storage.connection() as db:
+            db.execute("UPDATE tasks SET platform=NULL")
+        self.assertEqual(storage.get_task(tid).platform, "bilibili")
+        self.assertEqual(storage.list_tasks()[0].platform, "bilibili")
+
+    def test_cover_cdn(self):
+        def image(request):
+            self.assertEqual(request.url.host, "i.ytimg.com")
+            return httpx.Response(200, content=b"image", headers={"content-type": "image/jpeg"})
+        client = httpx.AsyncClient(transport=httpx.MockTransport(image))
+        with patch.object(httpx, "AsyncClient", return_value=client):
+            for host in ("ytimg.com.evil.org", "127.0.0.1"):
+                self.assertEqual(self.client.get("/api/proxy/image", params={"url":"https://"+host}).status_code, 400)
+            self.assertEqual(self.client.get("/api/proxy/image", params={"url":"https://i.ytimg.com/a"}).content, b"image")
+
+    def test_proxy_config(self):
+        for bad in ("ftp://proxy", "http://host name"):
+            self.assertEqual(self.client.put("/api/config", json={"network":{"proxy":bad}}).status_code, 422)
+        proxy = "socks5h://user:secret@localhost:1080"
+        masked = self.client.put("/api/config", json={"network":{"proxy":proxy}}).json()
+        self.assertNotIn("secret", masked["network"]["proxy"])
+        self.client.put("/api/config", json=masked)
+        self.assertEqual(config.load_config().network.proxy, proxy)
 
     def test_config(self):
         invalid = self.client.put("/api/config", json={"bilibili":{"sessdata":"hidden;cookie"}})
@@ -140,6 +173,94 @@ class Routes(unittest.TestCase):
         self.assertEqual((tldr, keys), ("总结", ["A"]))
         self.assertEqual(chapters[0].jump_url, URL + "&t=2")
         self.assertIn("# 正文", parse_summary("# 正文", META)[0])
+
+
+class Providers(unittest.IsolatedAsyncioTestCase):
+    def test_https_proxy_stream(self):
+        original = httpx.Client
+        proxy = "https://proxy.example:443"
+        def make_client(**kwargs):
+            self.assertEqual(kwargs.pop("proxy"), proxy)
+            transport = httpx.MockTransport(lambda req: httpx.Response(200, content=b"abcd"))
+            return original(transport=transport, **kwargs)
+        with providers.yt_dlp.YoutubeDL({"cachedir": False, "proxy": proxy}) as ydl:
+            ydl._request_director = ydl.build_request_director([providers.PublicRH])
+            with patch.object(httpx, "Client", side_effect=make_client), patch.object(providers, "_check_destination") as check:
+                with ydl.urlopen("https://video.example/watch") as response:
+                    self.assertEqual(response.read(2), b"ab")
+                    self.assertEqual(response.read(), b"cd")
+                check.assert_called_once_with("https://video.example/watch")
+
+    def test_extractor_blocks_private_dns(self):
+        with providers.yt_dlp.YoutubeDL({"cachedir": False}) as ydl:
+            ydl._request_director = ydl.build_request_director([providers.PublicRH])
+            with patch("socket.getaddrinfo", return_value=[(0, 0, 0, "", ("127.0.0.1", 443))]) as dns:
+                with self.assertRaises(providers.yt_dlp.networking.exceptions.RequestError):
+                    ydl.urlopen("https://video.example/watch")
+                dns.assert_called_once()
+
+    def test_platforms(self):
+        for host, slug in (("youtu.be","youtube"), ("www.douyin.com","douyin"), ("vimeo.com","vimeo"),
+                           ("x.com","twitter"), ("xhslink.com","xiaohongshu"), ("m.tiktok.com","tiktok")):
+            self.assertEqual(providers.detect_platform(host + "/abc")[0], slug)
+        for url in (BV, URL, "b23.tv/a", "bili2233.cn/a"):
+            self.assertTrue(providers.is_bilibili_url(url))
+        self.assertFalse(providers.is_bilibili_url("evilbilibili.com"))
+        for url in ("localhost","127.0.0.1","192.168.1.1","file:///tmp/x","http://me:pw@example.com",
+                    "http://[::1]", "http://127.1", "https://x.local", "x.internal", "https://169.254.1.1",
+                    "https://example.com\\bad", "https://example.com/\nx", "http://224.0.0.1"):
+            with self.assertRaises(ValueError, msg=url):
+                providers.validate_public_url(url)
+
+    def test_jumps(self):
+        self.assertEqual(providers.build_jump_url(META, 2), URL+"&t=2")
+        for platform, path, expected in (
+            ("youtube","youtube.com/watch?v=abc&t=9","youtube.com/watch?v=abc&t=3723s"),
+            ("youtube","youtu.be/abc","youtu.be/abc?t=3723s"),
+            ("vimeo","vimeo.com/1","vimeo.com/1#t=3723s"),
+            ("twitch","twitch.tv/videos/1","twitch.tv/videos/1?t=1h2m3s"),
+            ("douyin","douyin.com/a","douyin.com/a")):
+            meta = META.model_copy(update=dict(platform=platform, url="https://"+path))
+            self.assertEqual(providers.build_jump_url(meta, 3723.7), "https://"+expected)
+
+    def test_parsers(self):
+        cues = providers.parse_vtt("WEBVTT\n\n00:00.000 --> 00:01.000\nA <c>B</c>\n\n"
+                                   "00:01.000 --> 00:02.000 align:start\nB\n<00:01.200>C &amp; D\n\n"
+                                   "00:02.000 --> 00:03.000\nC &amp; D")
+        self.assertEqual([c.text for c in cues], ["A B", "C & D"])
+        seg = providers.parse_json3({"events":[{"tStartMs":500,"dDurationMs":1200,
+                                    "segs":[{"utf8":"Hi "},{"utf8":"there"}]}]})[0]
+        self.assertEqual((seg.start, seg.end, seg.text), (.5, 1.7, "Hi there"))
+
+    async def test_generic(self):
+        cfg = config.AppConfig()
+        cfg.network.proxy = "http://localhost:8080"
+        url = "https://youtu.be/abc"
+        info = dict(id="abc", title="Title", thumbnail="https://i.ytimg.com/a", duration=5,
+                    subtitles={"en":[dict(ext="srt", data="1\n00:00:01,000 --> 00:00:02,000\nHi")]},
+                    automatic_captions={"zh-Hans":[dict(ext="json3", data='{"events":[{"segs":[{"utf8":"ZH"}]}]}')]})
+        with patch.object(providers.yt_dlp, "YoutubeDL") as factory:
+            ydl = factory.return_value.__enter__.return_value
+            ydl.extract_info.return_value = info
+            meta = await providers.fetch_video_meta(url, None, cfg)
+            self.assertEqual(factory.call_args.args[0]["proxy"], cfg.network.proxy)
+            self.assertEqual((meta.bvid, meta.platform, meta.title), ("yt_abc", "youtube", "Title"))
+            self.assertTrue(meta.cover_proxy_url.startswith("/api/proxy/image?"))
+            self.assertEqual((await providers.fetch_subtitles(meta, cfg))[0].text, "ZH")
+            info["automatic_captions"] = {}
+            self.assertEqual((await providers.fetch_subtitles(meta, cfg))[0].text, "Hi")
+            info.update(thumbnail="https://unknown.example/a", id="../bad"*20)
+            other = await providers.fetch_video_meta(url, None, cfg)
+            self.assertEqual(other.cover_proxy_url, "")
+            self.assertRegex(other.bvid, r"^[\w-]{1,48}$")
+            await providers.download_video_for_frames(meta, Path(__file__).parent, cfg)
+            self.assertTrue(all("height<=480" in fmt for fmt in factory.call_args.args[0]["format"].split("/")))
+        with patch.object(bili, "fetch_video_meta", return_value=META) as fetch:
+            await providers.fetch_video_meta(BV, None, cfg)
+            fetch.assert_awaited_with(bili.ROOT+"video/"+BV, None, "")
+            cfg.network.proxy_bypass_bilibili = False
+            await providers.fetch_video_meta(BV, None, cfg)
+            self.assertEqual(fetch.call_args.kwargs["proxy"], cfg.network.proxy)
 
 
 class Media(unittest.IsolatedAsyncioTestCase):

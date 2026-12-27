@@ -47,10 +47,20 @@ def load_config() -> AppConfig:
         return AppConfig.model_validate_json(path.read_bytes()) if path.exists() else AppConfig()
 
 
+def masked_proxy(proxy):
+    if "@" in proxy:
+        return proxy.split("://", 1)[0] + "://****@" + proxy.rsplit("@", 1)[1]
+    return proxy
+
+
 def save_config(incoming: AppConfig) -> AppConfig:
     with _lock:
         old = load_config()
         cfg = incoming.model_copy(deep=True)
+        if "network" not in incoming.model_fields_set:
+            cfg.network = old.network
+        elif cfg.network.proxy == masked_proxy(old.network.proxy):
+            cfg.network.proxy = old.network.proxy
         for group, field in SECRETS.items():
             section = getattr(cfg, group)
             value = getattr(section, field)
@@ -66,6 +76,7 @@ def save_config(incoming: AppConfig) -> AppConfig:
 
 def get_masked_config_response() -> ConfigResponse:
     cfg = load_config()
+    cfg.network.proxy = masked_proxy(cfg.network.proxy)
     flags = {}
     for group, field in SECRETS.items():
         section = getattr(cfg, group)

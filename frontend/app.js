@@ -8,9 +8,24 @@
     deep: "深度精读",
   };
   const SOURCE_LABELS = {
-    subtitle: "B站字幕",
+    subtitle: "视频自带字幕",
     asr: "音频识别 ASR",
     none: "仅画面/元信息",
+  };
+  const PLATFORM_LABELS = {
+    bilibili: "B站",
+    youtube: "YouTube",
+    douyin: "抖音",
+    tiktok: "TikTok",
+    xiaohongshu: "小红书",
+    xigua: "西瓜视频",
+    weibo: "微博",
+    zhihu: "知乎",
+    vimeo: "Vimeo",
+    twitch: "Twitch",
+    twitter: "X / Twitter",
+    ted: "TED",
+    coursera: "Coursera",
   };
 
   const state = {
@@ -155,6 +170,9 @@
 
     cfgBiliSessdata: $("cfgBiliSessdata"),
     sessdataBadge: $("sessdataBadge"),
+    cfgNetProxy: $("cfgNetProxy"),
+    cfgNetBypassBili: $("cfgNetBypassBili"),
+    cfgNetCookiesFile: $("cfgNetCookiesFile"),
 
     cfgSystemDesktopNotify: $("cfgSystemDesktopNotify"),
     cfgSystemBrowserNotify: $("cfgSystemBrowserNotify"),
@@ -258,10 +276,10 @@
       return `<figure class="md-figure" data-img="${escapeHtml(safe)}" data-alt="${escapeHtml(alt)}"><img src="${escapeHtml(safe)}" alt="${escapeHtml(alt)}" loading="lazy" />${alt ? `<figcaption>${alt}</figcaption>` : ""}</figure>`;
     });
 
-    // Links (highlight Bilibili timestamp jump links)
+    // Links (highlight video timestamp jump links)
     out = out.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_, label, href) => {
       const safe = sanitizeUrl(href);
-      const isTs = /^\d{1,2}:\d{2}(:\d{2})?$/.test(label.trim()) && safe.includes("bilibili.com");
+      const isTs = /^\d{1,2}:\d{2}(:\d{2})?$/.test(label.trim()) && safe.startsWith("http");
       const cls = isTs ? ' class="md-timestamp"' : "";
       return `<a${cls} href="${escapeHtml(safe)}" target="_blank" rel="noopener noreferrer">${label}</a>`;
     });
@@ -586,6 +604,10 @@
       els.cfgBiliSessdata.value = state.savedSecrets.sessdata;
       els.sessdataBadge.textContent = cfg.has_sessdata ? "已保存（点击可查看明文）" : "未设置";
 
+      els.cfgNetProxy.value = cfg.network?.proxy || "";
+      els.cfgNetBypassBili.checked = cfg.network?.proxy_bypass_bilibili !== false;
+      els.cfgNetCookiesFile.value = cfg.network?.cookies_file || "";
+
       els.cfgSystemDesktopNotify.checked = cfg.system?.desktop_notify !== false;
       els.cfgSystemBrowserNotify.checked = cfg.system?.browser_notify !== false;
     }
@@ -648,6 +670,11 @@
       },
       bilibili: {
         sessdata: diffSecret(els.cfgBiliSessdata.value, state.savedSecrets.sessdata),
+      },
+      network: {
+        proxy: els.cfgNetProxy.value.trim(),
+        proxy_bypass_bilibili: els.cfgNetBypassBili.checked,
+        cookies_file: els.cfgNetCookiesFile.value.trim(),
       },
       system: {
         desktop_notify: els.cfgSystemDesktopNotify.checked,
@@ -719,7 +746,7 @@
   }
 
   // Video Preview
-  function extractBiliInput(raw) {
+  function extractVideoInput(raw) {
     const text = String(raw || "").trim();
     const urlMatch = text.match(/https?:\/\/[^\s]+/i);
     if (urlMatch) return urlMatch[0];
@@ -728,19 +755,19 @@
     return text;
   }
 
-  function looksLikeBiliUrl(text) {
-    return /(bilibili\.com\/video\/(BV|av)|b23\.tv|bili2233\.cn|BV[0-9A-Za-z]{10})/i.test(text);
+  function looksLikeVideoUrl(text) {
+    return /^(https?:\/\/[a-z0-9.-]+\.[a-z]{2,}\/|BV[0-9A-Za-z]{10}$)/i.test(text);
   }
 
   async function fetchVideoPreview(rawInput) {
-    const url = extractBiliInput(rawInput);
-    if (!looksLikeBiliUrl(url)) {
+    const url = extractVideoInput(rawInput);
+    if (!looksLikeVideoUrl(url)) {
       els.videoPreviewCard.classList.add("hidden");
       state.previewMeta = null;
       return;
     }
     els.videoPreviewCard.classList.remove("hidden");
-    els.previewTitle.textContent = "正在获取 B 站视频信息...";
+    els.previewTitle.textContent = "正在解析视频信息...";
     els.previewUploader.textContent = "解析中";
     els.previewBvid.textContent = "";
     els.previewPageWrap.classList.add("hidden");
@@ -754,7 +781,8 @@
       els.previewCover.src = meta.cover_proxy_url || "";
       els.previewDuration.textContent = formatDuration(meta.duration);
       els.previewTitle.textContent = meta.title || meta.bvid;
-      els.previewUploader.textContent = `UP：${meta.uploader || "未知"}`;
+      const pName = meta.platform_name || PLATFORM_LABELS[meta.platform] || meta.platform || "视频";
+      els.previewUploader.textContent = `${pName} · ${meta.uploader || "未知作者"}`;
       els.previewBvid.textContent = meta.bvid || "";
 
       if (Array.isArray(meta.pages) && meta.pages.length > 1) {
@@ -1048,7 +1076,7 @@
     els.resDuration.textContent = formatDuration(task.duration || meta.duration);
     els.resTitleLink.textContent = task.title || meta.title || task.bvid;
     els.resTitleLink.href = task.url || meta.url || `https://www.bilibili.com/video/${task.bvid}`;
-    els.resUploader.textContent = `UP：${task.uploader || meta.uploader || "未知"}`;
+    els.resUploader.textContent = `${meta.platform_name || PLATFORM_LABELS[task.platform] || "视频"} · ${task.uploader || meta.uploader || "未知作者"}`;
     els.resBvid.textContent = task.page > 1 ? `${task.bvid} · P${task.page}` : task.bvid;
     els.resSourceBadge.textContent = SOURCE_LABELS[task.transcript_source] || "内容解析";
     els.resDetailBadge.textContent = DETAIL_LABELS[task.detail_level] || "标准笔记";
@@ -1139,14 +1167,26 @@
     switchResultTab("summary");
   }
 
-  function buildBiliJump(task, seconds) {
+  function buildVideoJump(task, seconds) {
     const s = Math.max(0, Math.floor(Number(seconds) || 0));
-    const bvid = task?.bvid || "";
-    const page = Number(task?.page) || 1;
-    if (!bvid) return "#";
-    return page > 1
-      ? `https://www.bilibili.com/video/${bvid}?p=${page}&t=${s}`
-      : `https://www.bilibili.com/video/${bvid}?t=${s}`;
+    const platform = task?.platform || task?.meta?.platform || "bilibili";
+    const baseUrl = task?.url || task?.meta?.url || "";
+    if (platform === "bilibili") {
+      const bvid = task?.bvid || "";
+      const page = Number(task?.page) || 1;
+      if (!bvid) return baseUrl || "#";
+      return page > 1
+        ? `https://www.bilibili.com/video/${bvid}?p=${page}&t=${s}`
+        : `https://www.bilibili.com/video/${bvid}?t=${s}`;
+    }
+    if (platform === "youtube" && baseUrl) {
+      const sep = baseUrl.includes("?") ? "&" : "?";
+      return `${baseUrl.replace(/([?&])t=\d+s?/i, "$1").replace(/[?&]$/, "")}${sep}t=${s}s`;
+    }
+    if (platform === "vimeo" && baseUrl) {
+      return `${baseUrl.split("#")[0]}#t=${s}s`;
+    }
+    return baseUrl || "#";
   }
 
   function renderTranscriptRows(transcript, task) {
@@ -1160,7 +1200,7 @@
       .map(
         (seg) => `
         <div class="transcript-row">
-          <a class="md-timestamp" href="${escapeHtml(buildBiliJump(task, seg.start))}" target="_blank" rel="noopener noreferrer">${formatDuration(seg.start)}</a>
+          <a class="md-timestamp" href="${escapeHtml(buildVideoJump(task, seg.start))}" target="_blank" rel="noopener noreferrer">${formatDuration(seg.start)}</a>
           <div class="transcript-text">${escapeHtml(seg.text)}</div>
         </div>
       `
@@ -1361,7 +1401,7 @@
     // Analyze form submit
     els.analyzeForm.addEventListener("submit", async (e) => {
       e.preventDefault();
-      const url = extractBiliInput(els.videoUrlInput.value);
+      const url = extractVideoInput(els.videoUrlInput.value);
       if (!url) return;
       const pageVal =
         !els.previewPageWrap.classList.contains("hidden") && els.previewPageSelect.value

@@ -1,12 +1,13 @@
 <div align="center">
 
-# 🎬 BiliNote · B站视频多模态智能总结工具
+# 🎬 BiliNote · 全平台视频多模态智能总结工具
 
-**把 30~40 分钟的 B 站长视频，快速压缩成一份带时间空降与关键帧配图的结构化知识文档。**
+**深度适配 B 站，同时支持 YouTube、抖音、小红书、TikTok、Vimeo 等主流视频站 —— 把 30~40 分钟长视频，快速压缩成一份带时间空降与关键帧配图的结构化知识文档。**
 
 ![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white)
 ![FastAPI](https://img.shields.io/badge/FastAPI-Backend-009688?style=flat-square&logo=fastapi&logoColor=white)
 ![Whisper](https://img.shields.io/badge/ASR-faster--whisper%20%2F%20API-FB7299?style=flat-square)
+![Platforms](https://img.shields.io/badge/Sites-Bilibili%20%2B%20YouTube%20%2B%201000%2B-FF4B4B?style=flat-square)
 ![Platform](https://img.shields.io/badge/Platform-Windows%20Tray%20%7C%20Web-00AEEC?style=flat-square)
 
 </div>
@@ -25,12 +26,34 @@
 
 ---
 
+## 🌐 支持的视频网站
+
+BiliNote 采用 **「B 站深度适配 + 基于 `yt-dlp` 的通用视频站解析」** 双引擎架构，所有平台共享字幕/语音转写、关键帧识图、外语自动翻译总结与文档导出能力：
+
+| 平台 | 适配级别 | 支持链接示例 | 字幕 / 时间空降 | 额外说明 |
+| :--- | :--- | :--- | :--- | :--- |
+| **B 站（Bilibili）** | **深度适配** | `bilibili.com/video/BV...`、`av...`、`b23.tv/...`、裸 `BV` 号 | WBI AI/CC 字幕直取、DASH 直连、多 P 分集、`?p=N&t=秒` 空降 | 可选填 `SESSDATA` 提升 AI 字幕获取率；支持直连不走代理 |
+| **YouTube** | **主流适配** | `youtube.com/watch?v=...`、`youtu.be/...`、`shorts/...` | 手动字幕 + 自动生成字幕（JSON3/VTT/SRT 去重）、`&t=秒s` 空降 | 英文等外语视频自动翻译整理为中文笔记；按需配置代理 |
+| **抖音（Douyin）** | 通用解析 | `douyin.com/video/...`、`iesdouyin.com/...` | 音频识别 + 关键帧识图 | 部分视频需在设置中提供浏览器导出的 `cookies.txt` |
+| **TikTok** | 通用解析 | `tiktok.com/@.../video/...` | 字幕 / 音频识别 + 关键帧识图 | 按需配置代理与 `cookies.txt` |
+| **小红书** | 通用解析 | `xiaohongshu.com/...`、`xhslink.com/...` | 音频识别 + 关键帧识图 | 按需配置 `cookies.txt` |
+| **西瓜视频** | 通用解析 | `ixigua.com/...`、`xigua.com/...` | 字幕 / 音频识别 + 关键帧识图 | — |
+| **微博 / 知乎** | 通用解析 | `weibo.com/...`、`zhihu.com/...` | 音频识别 + 关键帧识图 | 部分内容按需提供 `cookies.txt` |
+| **Vimeo** | 主流适配 | `vimeo.com/...` | 字幕 / 音频识别、`#t=秒s` 空降 | 按需配置代理 |
+| **Twitch** | 主流适配 | `twitch.tv/videos/...` | 音频识别 + 关键帧、`?t=HhMmSs` 空降 | 按需配置代理 |
+| **X (Twitter)** | 通用解析 | `x.com/...`、`twitter.com/...` | 音频识别 + 关键帧识图 | 按需配置代理 |
+| **TED / Coursera** | 通用解析 | `ted.com/talks/...`、`coursera.org/...` | 多语种字幕优先 + 中文总结 | 非常适合长英文公开课精读 |
+| **爱奇艺 / 优酷 / 腾讯视频** | 通用解析 | `iqiyi.com/...`、`youku.com/...`、`v.qq.com/...` | 公开免费片段 / 音频识别 | 受 DRM 加密的会员剧集无法解析 |
+| **其他 1000+ 站点** | 通用解析 | 任意 `yt-dlp` 支持的公开视频网页链接 | 自动识别提取器与字幕/音视频流 | 自动拦截内网/私网地址，防范 SSRF |
+
+---
+
 ## 🚀 核心功能
 
 ### 1. 分层视频内容解析（字幕优先，音频兜底）
-- **支持多种 B 站链接格式**：完整链接（`bilibili.com/video/BV...` / `av...`）、手机短链（`b23.tv/...`）、分享文案直接粘贴、裸 BV 号以及 **多 P 视频分集选择**。
-- **优先直取官方/AI 字幕**：通过 B 站 WBI 接口与 `yt-dlp` 优先拉取 CC 字幕及 AI 字幕（支持选填 `SESSDATA` 提高获取率）。
-- **内置音频识别（ASR）**：无字幕或勾选「强制音频转写」时，自动直连下载纯音轨（DASH 流 + `yt-dlp` 双兜底），支持：
+- **B 站深度适配**：完整支持 `bilibili.com/video/BV...`、`av...`、`b23.tv` 短链、分享文案粘贴、裸 BV 号及 **多 P 视频分集选择**；内置 WBI AI/CC 字幕直取与 DASH 音视频流直连下载。
+- **主流平台通用解析**：基于 `yt-dlp` 自动路由解析 YouTube、抖音、TikTok、小红书、西瓜视频、微博、Vimeo、Twitch、X、TED 等上千个公开视频网站；支持手动字幕与自动生成字幕（JSON3/VTT/SRT，内置 YouTube 滚动字幕去重），外语视频自动整理为中文笔记并保留关键专业术语。
+- **内置音频识别（ASR）**：无字幕或勾选「强制音频转写」时，自动提取纯音轨（对混流站点自动剥离音轨），支持：
   - **本地离线 `faster-whisper`**（免费离线、支持 Silero VAD 静音过滤、支持 **NVIDIA GPU CUDA 12 加速** 与 CPU `int8` 自动回退）；
   - **云端 ASR API**（兼容 OpenAI `/audio/transcriptions` 接口，内置硅基流动 `SenseVoiceSmall`、Groq Whisper、OpenAI Whisper 预设）。
 
@@ -59,13 +82,13 @@
 
 ```mermaid
 flowchart LR
-    A["粘贴 B 站链接<br/>(BV / av / b23.tv / 多P)"] --> B["解析元信息与封面"]
+    A["粘贴视频链接<br/>(B站 / YouTube / 抖音 / 1000+站)"] --> B["路由分发 & 解析元信息<br/>(B站深度引擎 / yt-dlp通用引擎)"]
     B --> C{"是否存在字幕?"}
-    C -- "有字幕" --> D["直取 CC / AI 字幕"]
-    C -- "无字幕 / 强制转写" --> E["下载音轨 → FFmpeg 解码<br/>faster-whisper / ASR API"]
+    C -- "有字幕" --> D["直取官方 / 自动字幕<br/>(WBI / JSON3 / VTT / SRT)"]
+    C -- "无字幕 / 强制转写" --> E["下载音轨 → FFmpeg 解码<br/>faster-whisper(GPU/CPU) / ASR API"]
     D --> F["可选：低清流抽帧<br/>场景检测 + dHash 去重 → 视觉模型识图"]
     E --> F
-    F --> G["大模型融合总结<br/>纠错 · 去广告 · 拆章节 · 嵌配图"]
+    F --> G["大模型融合总结<br/>纠错 · 翻译 · 去广告 · 拆章节 · 嵌配图"]
     G --> H["Web 阅读 / 桌面弹窗提醒<br/>导出 .md 或图文 .zip"]
 ```
 
@@ -130,12 +153,16 @@ python -m venv .venv
 | **一站式省心组合** | OpenAI / Gemini / 通义 | 复用主 API 多模态模型 | 硅基流动 `SenseVoiceSmall` 或 Groq | 零本地模型下载，轻薄本流畅运行 |
 | **全本地隐私组合** | Ollama 本地模型 | Ollama `llava` / `qwen2.5vl` | 本地 `faster-whisper` | 全链路离线本地运行 |
 
-### 第二步：（可选）配置 B 站 `SESSDATA` 以获取官方 AI 字幕
+### 第二步：（可选）平台凭据、网络代理与 Cookies 配置
 
-如果不填 `SESSDATA`，工具依然能通过音频识别正常工作；填入后可优先秒级拉取 B 站官方 AI 字幕，省去语音转写时间：
-1. 在浏览器登录 [bilibili.com](https://www.bilibili.com/)；
-2. 按 `F12` 打开开发者工具 → 切换到 **Application（应用）** → **Cookies** → `https://www.bilibili.com`；
-3. 复制 `SESSDATA` 对应的值，粘贴到「接口设置 → 4. B 站登录凭据」中保存即可（仅保存在本地 `data/config.json`）。
+在「接口设置 → 4. 平台凭据与网络代理」中按需配置：
+
+- **B 站 `SESSDATA`（可选）**：不填也可通过音频识别正常工作；填入后可优先秒级拉取 B 站官方 AI 字幕：
+  1. 在浏览器登录 [bilibili.com](https://www.bilibili.com/)；
+  2. 按 `F12` 打开开发者工具 → **Application（应用）** → **Cookies** → `https://www.bilibili.com`；
+  3. 复制 `SESSDATA` 的值粘贴保存即可。
+- **网络代理（访问 YouTube / TikTok / Vimeo / X 时可选）**：填入本地代理地址（如 `http://127.0.0.1:7890` 或 `socks5://127.0.0.1:7890`），默认勾选 **「B 站直连不走代理」**，兼顾 B 站满速与外网访问。
+- **通用 `cookies.txt`（可选）**：如需解析要求登录的抖音、小红书或受限 YouTube 视频，可用浏览器扩展导出 Netscape 格式的 `cookies.txt`，并在设置中填写该文件本地路径。
 
 ### 第三步：提交视频并阅读/导出文档
 
@@ -162,7 +189,8 @@ python -m venv .venv
 ├── backend/
 │   ├── main.py           # FastAPI 路由、SSE 推送、导出与封面代理
 │   ├── pipeline.py       # 异步任务编排、进度广播与协作式取消
-│   ├── bilibili.py       # B 站链接解析、WBI 字幕拉取、DASH 流与 yt-dlp 下载
+│   ├── providers.py      # 多平台路由分发、yt-dlp 通用解析、VTT/JSON3 字幕与 SSRF 防护
+│   ├── bilibili.py       # B 站深度解析、WBI 字幕拉取、DASH 流直连与多 P 处理
 │   ├── audio_asr.py      # FFmpeg 音频解码、本地 faster-whisper(GPU/CPU) 与云端 ASR
 │   ├── vision.py         # FFmpeg 场景抽帧、Pillow dHash 去重与视觉模型分析
 │   ├── summarizer.py     # 多模态信息融合与结构化 Markdown 生成

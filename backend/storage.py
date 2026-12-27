@@ -30,13 +30,15 @@ def init_db():
     with connection() as db:
         db.execute("PRAGMA journal_mode=WAL")
         db.execute("""CREATE TABLE IF NOT EXISTS tasks (
-            id TEXT PRIMARY KEY, bvid TEXT, page INTEGER, url TEXT, title TEXT,
+            id TEXT PRIMARY KEY, platform TEXT DEFAULT 'bilibili', bvid TEXT, page INTEGER, url TEXT, title TEXT,
             uploader TEXT, duration INTEGER, cover_url TEXT, cover_proxy_url TEXT,
             status TEXT, progress INTEGER, stage TEXT, error TEXT,
             transcript_source TEXT, detail_level TEXT, has_vision INTEGER, tldr TEXT,
             options_json TEXT, meta_json TEXT, logs_json TEXT, transcript_json TEXT,
             keyframes_json TEXT, chapters_json TEXT, keywords_json TEXT,
             summary_md TEXT, created_at TEXT, updated_at TEXT)""")
+        if "platform" not in {row["name"] for row in db.execute("PRAGMA table_info(tasks)")}:
+            db.execute("ALTER TABLE tasks ADD COLUMN platform TEXT DEFAULT 'bilibili'")
         db.execute("CREATE INDEX IF NOT EXISTS cache ON tasks(bvid,page,detail_level,status)")
         db.execute("""UPDATE tasks SET status='failed', stage='failed',
             error='服务重启，任务已中断', updated_at=? WHERE status IN ('queued','running')""", (now(),))
@@ -77,6 +79,7 @@ def get_task(task_id):
         row = db.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
     if row:
         data = dict(row)
+        data["platform"] = data.get("platform") or "bilibili"
         for name in JSON_FIELDS:
             data[name] = json.loads(data.pop(name + "_json"))
         return TaskDetail.model_validate(data)
@@ -108,7 +111,8 @@ def append_log(task_id, stage, progress, message, level="info", **changes):
 
 def list_tasks():
     with connection() as db:
-        columns = ",".join(TaskSummaryItem.model_fields)
+        columns = ",".join("coalesce(platform,'bilibili') AS platform" if k == "platform" else k
+                           for k in TaskSummaryItem.model_fields)
         return [TaskSummaryItem(**row) for row in db.execute(
             f"SELECT {columns} FROM tasks ORDER BY created_at DESC")]
 

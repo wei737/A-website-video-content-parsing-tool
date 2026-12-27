@@ -39,7 +39,14 @@ class SystemConfig(BaseModel):
     browser_notify: bool = True
 
 
+class NetworkConfig(BaseModel):
+    proxy: str = Field("", pattern=r"^(?:(?:https?|socks5h?)://\S+)?$")
+    proxy_bypass_bilibili: bool = True
+    cookies_file: str = ""
+
+
 class AppConfig(BaseModel):
+    network: NetworkConfig = Field(default_factory=NetworkConfig)
     llm: LLMConfig = Field(default_factory=LLMConfig)
     vision: VisionConfig = Field(default_factory=VisionConfig)
     asr: ASRConfig = Field(default_factory=ASRConfig)
@@ -80,6 +87,8 @@ class VideoPageItem(BaseModel):
 
 
 class VideoMeta(BaseModel):
+    platform: str = "bilibili"
+    platform_name: str = "B站"
     bvid: str
     aid: int | None = None
     cid: int | None = None
@@ -144,6 +153,7 @@ class TaskLogItem(BaseModel):
 
 
 class TaskSummaryItem(BaseModel):
+    platform: str = "bilibili"
     id: str
     bvid: str
     page: int

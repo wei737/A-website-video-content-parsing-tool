@@ -19,7 +19,7 @@ from fastapi.staticfiles import StaticFiles
 from openai import AsyncOpenAI
 from PIL import Image
 
-from . import bilibili, config, desktop, storage
+from . import bilibili, config, desktop, providers, storage
 from .audio_asr import check_local_asr, recognize
 from .models import AppConfig, AutostartRequest, ConfigTestRequest, CreateTaskRequest, VideoPreviewRequest
 from .pipeline import TaskManager, TERMINAL, failure
@@ -154,7 +154,7 @@ async def resolve(operation):
     try:
         return await operation
     except ValueError as exc:
-        message = str(exc) if str(exc) in (bilibili.INVALID, "分 P 不存在", "无法获取视频 BV 号") else bilibili.INVALID
+        message = str(exc) if str(exc) in (providers.INVALID_URL, bilibili.INVALID, "分 P 不存在", "无法获取视频 BV 号") else providers.INVALID_URL
         raise HTTPException(400, message) from exc
     except Exception as exc:
         raise HTTPException(502, f"视频获取失败（{failure(exc)}），请检查链接和登录状态") from exc
@@ -162,7 +162,7 @@ async def resolve(operation):
 
 @app.post("/api/video/preview")
 async def preview(req: VideoPreviewRequest):
-    return await resolve(bilibili.fetch_video_meta(req.url, None, config.load_config().bilibili.sessdata))
+    return await resolve(providers.fetch_video_meta(req.url, None, config.load_config()))
 
 
 @app.post("/api/tasks")
@@ -250,7 +250,8 @@ def export(task_id: str, format: Literal["md", "zip"] = "md"):
     task = detail(task_id)
     if task.status != "completed":
         raise HTTPException(409, "任务尚未完成")
-    headers = {"Content-Disposition": f'attachment; filename="{task.bvid}_p{task.page}.{format}"'}
+    prefix = re.sub(r"[^0-9A-Za-z_-]+", "_", task.bvid)
+    headers = {"Content-Disposition": f'attachment; filename="{prefix}_p{task.page}.{format}"'}
     if format == "md":
         return Response(task.summary_md, media_type="text/markdown", headers=headers)
     buf = io.BytesIO()
@@ -267,7 +268,7 @@ async def proxy(url: str):
         parts = urlsplit(url)
         if (parts.scheme not in ("http", "https") or parts.username is not None
                 or parts.port not in (None, 80, 443)
-                or not re.fullmatch(r"(?:[a-z0-9-]+\.)*hdslb\.com", parts.hostname or "")
+                or not providers.is_allowed_cover_host(parts.hostname or "")
                 or not parts.netloc.isascii() or "\\" in url or any(ord(c) <= 32 for c in url)):
             raise ValueError
         async with httpx.AsyncClient(headers=bilibili.HEADERS, timeout=15, follow_redirects=False) as client:
@@ -284,7 +285,7 @@ async def proxy(url: str):
                 return Response(bytes(data), media_type=mime, headers={
                     "Cache-Control": "public, max-age=86400", "X-Content-Type-Options": "nosniff"})
     except (ValueError, httpx.InvalidURL) as exc:
-        raise HTTPException(400, "仅支持 hdslb.com 图片链接") from exc
+        raise HTTPException(400, "不支持的封面图片链接") from exc
     except httpx.HTTPError as exc:
         raise HTTPException(502, "图片获取失败") from exc
 
