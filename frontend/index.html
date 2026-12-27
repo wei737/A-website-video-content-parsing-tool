@@ -58,6 +58,11 @@
         </div>
 
         <div class="topbar-right">
+          <button class="btn-outline btn-sm" id="openDownloadsBtn" type="button" title="查看视频与音频下载任务">
+            <span>⬇ 下载中心</span>
+            <span class="dl-badge hidden" id="dlActiveBadge">0</span>
+          </button>
+
           <button class="api-status-pill" id="apiStatusPill" type="button" title="点击配置大模型与识别接口">
             <span class="status-dot" id="apiStatusDot"></span>
             <span id="apiStatusText">检查配置中...</span>
@@ -125,6 +130,20 @@
                 <div class="preview-page-wrap hidden" id="previewPageWrap">
                   <label for="previewPageSelect">选择分 P：</label>
                   <select id="previewPageSelect" class="select-compact"></select>
+                </div>
+                <div class="preview-dl-bar">
+                  <select id="dlQualitySelect" class="select-compact" title="选择下载视频画质">
+                    <option value="1080p" selected>1080P 高清</option>
+                    <option value="720p">720P 标清</option>
+                    <option value="480p">480P 流畅</option>
+                    <option value="best">最高画质</option>
+                  </select>
+                  <button type="button" class="btn-outline btn-sm" id="previewDownloadVideoBtn">⬇ 下载视频</button>
+                  <select id="dlAudioFmtSelect" class="select-compact" title="选择下载音频格式">
+                    <option value="mp3" selected>MP3</option>
+                    <option value="m4a">M4A</option>
+                  </select>
+                  <button type="button" class="btn-outline btn-sm" id="previewDownloadAudioBtn">🎵 仅下载音频</button>
                 </div>
               </div>
             </div>
@@ -266,6 +285,8 @@
                   <button type="button" class="btn-primary btn-sm" id="copyMdBtn">复制 Markdown</button>
                   <button type="button" class="btn-outline btn-sm" id="downloadMdBtn">下载 .md</button>
                   <button type="button" class="btn-outline btn-sm" id="downloadZipBtn">导出图文包 .zip</button>
+                  <button type="button" class="btn-outline btn-sm" id="resDownloadVideoBtn">⬇ 下载视频</button>
+                  <button type="button" class="btn-outline btn-sm" id="resDownloadAudioBtn">🎵 仅下音频</button>
                   <button type="button" class="btn-ghost btn-sm" id="reanalyzeBtn">重新分析</button>
                 </div>
               </div>
@@ -532,11 +553,11 @@
 
         <label class="switch-row">
           <input type="checkbox" id="cfgSystemDesktopNotify" checked />
-          <span>解析完成后弹出 Windows 桌面通知（即使浏览器最小化也能收到）</span>
+          <span>解析/下载完成后弹出 Windows 桌面通知（推荐，即使浏览器最小化也能收到）</span>
         </label>
         <label class="switch-row">
-          <input type="checkbox" id="cfgSystemBrowserNotify" checked />
-          <span>开启浏览器后台标签页通知（点击通知可直接回到总结页）</span>
+          <input type="checkbox" id="cfgSystemBrowserNotify" />
+          <span>备用：关闭系统桌面通知时，改用浏览器弹窗提醒</span>
         </label>
         <label class="switch-row">
           <input type="checkbox" id="cfgSystemAutostart" />
@@ -552,6 +573,21 @@
     <div class="drawer-footer">
       <button type="button" class="btn-outline" id="cancelSettingsBtn">取消</button>
       <button type="button" class="btn-primary" id="saveSettingsBtn">保存设置</button>
+    </div>
+  </aside>
+
+  <!-- Downloads Slide-Over Drawer -->
+  <div class="drawer-backdrop hidden" id="downloadsBackdrop"></div>
+  <aside class="settings-drawer hidden" id="downloadsDrawer" aria-label="下载中心">
+    <div class="drawer-header">
+      <div>
+        <h2>视频 / 音频下载中心</h2>
+        <p>文件保存在项目目录 <code>data/downloads/</code>，支持浏览器另存或一键定位本地文件夹。</p>
+      </div>
+      <button type="button" class="icon-btn" id="closeDownloadsBtn" title="关闭">✕</button>
+    </div>
+    <div class="drawer-body" id="downloadsList">
+      <div class="history-empty">暂无下载任务。在首页粘贴视频链接，或在总结结果页点击「下载视频 / 仅下载音频」即可开始。</div>
     </div>
   </aside>
 

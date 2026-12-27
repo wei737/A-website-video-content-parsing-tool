@@ -36,7 +36,7 @@ class BilibiliConfig(BaseModel):
 
 class SystemConfig(BaseModel):
     desktop_notify: bool = True
-    browser_notify: bool = True
+    browser_notify: bool = False
 
 
 class NetworkConfig(BaseModel):
@@ -77,6 +77,40 @@ class ConfigTestRequest(BaseModel):
 
 class VideoPreviewRequest(BaseModel):
     url: str = Field(min_length=1, max_length=4096)
+
+
+DownloadMode = Literal["video", "audio"]
+VideoQuality = Literal["best", "1080p", "720p", "480p"]
+AudioFormat = Literal["mp3", "m4a"]
+
+
+class CreateDownloadRequest(VideoPreviewRequest):
+    page: int | None = Field(None, ge=1, le=100000)
+    mode: DownloadMode = "video"
+    quality: VideoQuality = "1080p"
+    audio_format: AudioFormat = "mp3"
+
+
+class DownloadJobItem(BaseModel):
+    id: str
+    url: str
+    platform: str = "bilibili"
+    platform_name: str = "B站"
+    bvid: str = ""
+    page: int = 1
+    title: str = ""
+    mode: DownloadMode
+    quality: VideoQuality = "1080p"
+    audio_format: AudioFormat = "mp3"
+    status: Literal["queued", "running", "completed", "failed", "cancelled"] = "queued"
+    progress: int = Field(0, ge=0, le=100)
+    message: str = ""
+    filename: str = ""
+    file_size: int = 0
+    download_url: str = ""
+    error: str = ""
+    created_at: str
+    updated_at: str
 
 
 class VideoPageItem(BaseModel):

@@ -39,6 +39,8 @@
     detailLevel: "standard",
     eventSource: null,
     previewTimer: null,
+    downloads: [],
+    downloadPollTimer: null,
   };
 
   // DOM helper
@@ -58,6 +60,18 @@
     apiStatusText: $("apiStatusText"),
     themeToggleBtn: $("themeToggleBtn"),
     openSettingsBtn: $("openSettingsBtn"),
+    openDownloadsBtn: $("openDownloadsBtn"),
+    dlActiveBadge: $("dlActiveBadge"),
+    downloadsBackdrop: $("downloadsBackdrop"),
+    downloadsDrawer: $("downloadsDrawer"),
+    closeDownloadsBtn: $("closeDownloadsBtn"),
+    downloadsList: $("downloadsList"),
+    dlQualitySelect: $("dlQualitySelect"),
+    dlAudioFmtSelect: $("dlAudioFmtSelect"),
+    previewDownloadVideoBtn: $("previewDownloadVideoBtn"),
+    previewDownloadAudioBtn: $("previewDownloadAudioBtn"),
+    resDownloadVideoBtn: $("resDownloadVideoBtn"),
+    resDownloadAudioBtn: $("resDownloadAudioBtn"),
     calloutOpenSettings: $("calloutOpenSettings"),
     setupCallout: $("setupCallout"),
 
@@ -609,7 +623,7 @@
       els.cfgNetCookiesFile.value = cfg.network?.cookies_file || "";
 
       els.cfgSystemDesktopNotify.checked = cfg.system?.desktop_notify !== false;
-      els.cfgSystemBrowserNotify.checked = cfg.system?.browser_notify !== false;
+      els.cfgSystemBrowserNotify.checked = Boolean(cfg.system?.browser_notify);
     }
 
     els.cfgSystemAutostart.checked = Boolean(sysStatus.autostart);
@@ -861,16 +875,18 @@
 
   function maybeRequestBrowserNotificationPermission() {
     if (!("Notification" in window)) return;
-    if (state.config?.system?.browser_notify === false) return;
+    if (state.config?.system?.desktop_notify !== false) return;
+    if (!state.config?.system?.browser_notify) return;
     if (Notification.permission === "default") {
       Notification.requestPermission().catch(() => {});
     }
   }
 
   function showBrowserNotification(title, body, taskId) {
-    if (!("Notification" in window)) return;
-    if (state.config?.system?.browser_notify === false) return;
-    if (Notification.permission !== "granted") return;
+    // Avoid double OS notifications when backend Windows desktop notification is enabled.
+    if (state.config?.system?.desktop_notify !== false) return;
+    if (!state.config?.system?.browser_notify) return;
+    if (!("Notification" in window) || Notification.permission !== "granted") return;
     try {
       const n = new Notification(title, { body });
       n.onclick = () => {
@@ -1218,6 +1234,135 @@
     els.tabLogs.classList.toggle("hidden", tabName !== "logs");
   }
 
+  function formatFileSize(bytes) {
+    const b = Number(bytes) || 0;
+    if (b <= 0) return "";
+    if (b < 1024 * 1024) return `${(b / 1024).toFixed(1)} KB`;
+    if (b < 1024 * 1024 * 1024) return `${(b / (1024 * 1024)).toFixed(1)} MB`;
+    return `${(b / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+  }
+
+  function openDownloadsDrawer() {
+    els.downloadsBackdrop.classList.remove("hidden");
+    els.downloadsDrawer.classList.remove("hidden");
+    loadDownloads();
+  }
+
+  function closeDownloadsDrawer() {
+    els.downloadsBackdrop.classList.add("hidden");
+    els.downloadsDrawer.classList.add("hidden");
+  }
+
+  function renderDownloadsList() {
+    const list = state.downloads || [];
+    const activeCount = list.filter((j) => j.status === "queued" || j.status === "running").length;
+    els.dlActiveBadge.textContent = String(activeCount);
+    els.dlActiveBadge.classList.toggle("hidden", activeCount === 0);
+
+    if (!list.length) {
+      els.downloadsList.innerHTML =
+        '<div class="history-empty">暂无下载任务。在首页粘贴视频链接，或在总结结果页点击「下载视频 / 仅下载音频」即可开始。</div>';
+      return;
+    }
+
+    els.downloadsList.innerHTML = list
+      .map((j) => {
+        const isVideo = j.mode === "video";
+        const modeTag = isVideo ? `MP4 · ${escapeHtml(j.quality || "1080p")}` : `音频 · ${escapeHtml((j.audio_format || "mp3").toUpperCase())}`;
+        const pTag = escapeHtml(j.platform_name || PLATFORM_LABELS[j.platform] || j.platform || "视频");
+        const sizeTag = j.file_size ? ` · ${formatFileSize(j.file_size)}` : "";
+        const isActive = j.status === "queued" || j.status === "running";
+        const pct = Math.min(100, Math.max(0, Number(j.progress) || 0));
+        const statusText =
+          j.status === "completed"
+            ? "已完成"
+            : j.status === "failed"
+              ? `失败：${j.error || j.message || "未知错误"}`
+              : j.status === "cancelled"
+                ? "已取消"
+                : `${pct}% · ${j.message || "准备中..."}`;
+
+        let actions = "";
+        if (j.status === "completed") {
+          actions = `
+            <a class="btn-primary btn-xs" href="${escapeHtml(j.download_url || `/api/downloads/${j.id}/file`)}" download>💾 浏览器保存</a>
+            <button type="button" class="btn-outline btn-xs" data-dl-reveal="${escapeHtml(j.id)}">📂 打开目录</button>
+            <button type="button" class="btn-ghost btn-xs btn-danger-ghost" data-dl-del="${escapeHtml(j.id)}">删除文件</button>
+          `;
+        } else if (isActive) {
+          actions = `<button type="button" class="btn-outline btn-xs btn-danger-ghost" data-dl-cancel="${escapeHtml(j.id)}">取消下载</button>`;
+        } else {
+          actions = `<button type="button" class="btn-ghost btn-xs" data-dl-del="${escapeHtml(j.id)}">移除记录</button>`;
+        }
+
+        return `
+          <div class="dl-item">
+            <div class="dl-item-head">
+              <div class="dl-item-title">${escapeHtml(j.title || j.bvid || j.url)}</div>
+              <span class="meta-pill ${isVideo ? "pill-blue" : "pill-accent"}">${modeTag}</span>
+            </div>
+            <div class="dl-item-meta">
+              <span>${pTag}</span>
+              <span>· ${escapeHtml(statusText)}${sizeTag}</span>
+            </div>
+            ${isActive ? `<div class="dl-progress-track"><div class="dl-progress-fill" style="width:${pct}%"></div></div>` : ""}
+            <div class="dl-item-actions">${actions}</div>
+          </div>
+        `;
+      })
+      .join("");
+  }
+
+  function ensureDownloadPolling() {
+    const hasActive = (state.downloads || []).some((j) => j.status === "queued" || j.status === "running");
+    if (hasActive && !state.downloadPollTimer) {
+      state.downloadPollTimer = setInterval(() => loadDownloads(true), 1200);
+    } else if (!hasActive && state.downloadPollTimer) {
+      clearInterval(state.downloadPollTimer);
+      state.downloadPollTimer = null;
+    }
+  }
+
+  async function loadDownloads(silent = false) {
+    try {
+      const prevMap = new Map((state.downloads || []).map((j) => [j.id, j.status]));
+      const list = await apiFetch("/api/downloads");
+      state.downloads = Array.isArray(list) ? list : [];
+      state.downloads.forEach((j) => {
+        const old = prevMap.get(j.id);
+        if (old && (old === "queued" || old === "running") && j.status === "completed") {
+          showToast(`下载完成：${j.filename || j.title}`, "success");
+          showBrowserNotification("BiliNote · 下载完成", `${j.title}\n${j.filename || ""}`, null);
+        }
+      });
+      renderDownloadsList();
+      ensureDownloadPolling();
+    } catch (err) {
+      if (!silent) showToast(`加载下载列表失败：${err.message}`, "error");
+    }
+  }
+
+  async function startMediaDownload({ url, page = null, mode = "video", quality = "1080p", audio_format = "mp3" }) {
+    const cleanUrl = extractVideoInput(url);
+    if (!cleanUrl) {
+      showToast("请先输入有效的视频链接", "error");
+      return;
+    }
+    maybeRequestBrowserNotificationPermission();
+    try {
+      const job = await apiFetch("/api/downloads", {
+        method: "POST",
+        body: JSON.stringify({ url: cleanUrl, page, mode, quality, audio_format }),
+      });
+      showToast(mode === "video" ? "已加入视频下载队列" : "已加入音频下载队列", "success");
+      openDownloadsDrawer();
+      await loadDownloads(true);
+      return job;
+    } catch (err) {
+      showToast(`发起下载失败：${err.message}`, "error");
+    }
+  }
+
   // Lightbox
   function openLightbox(src, title, desc, jumpUrl) {
     els.lightboxImg.src = src;
@@ -1245,6 +1390,88 @@
     els.newTaskBtn.addEventListener("click", showHomeView);
 
     els.openSettingsBtn.addEventListener("click", openSettings);
+    els.openDownloadsBtn.addEventListener("click", openDownloadsDrawer);
+    els.closeDownloadsBtn.addEventListener("click", closeDownloadsDrawer);
+    els.downloadsBackdrop.addEventListener("click", closeDownloadsDrawer);
+
+    els.previewDownloadVideoBtn.addEventListener("click", () => {
+      const pageVal =
+        !els.previewPageWrap.classList.contains("hidden") && els.previewPageSelect.value
+          ? Number(els.previewPageSelect.value)
+          : null;
+      startMediaDownload({
+        url: els.videoUrlInput.value,
+        page: pageVal,
+        mode: "video",
+        quality: els.dlQualitySelect.value || "1080p",
+      });
+    });
+
+    els.previewDownloadAudioBtn.addEventListener("click", () => {
+      const pageVal =
+        !els.previewPageWrap.classList.contains("hidden") && els.previewPageSelect.value
+          ? Number(els.previewPageSelect.value)
+          : null;
+      startMediaDownload({
+        url: els.videoUrlInput.value,
+        page: pageVal,
+        mode: "audio",
+        audio_format: els.dlAudioFmtSelect.value || "mp3",
+      });
+    });
+
+    els.resDownloadVideoBtn.addEventListener("click", () => {
+      if (!state.currentTask) return;
+      startMediaDownload({
+        url: state.currentTask.url,
+        page: state.currentTask.page || null,
+        mode: "video",
+        quality: els.dlQualitySelect?.value || "1080p",
+      });
+    });
+
+    els.resDownloadAudioBtn.addEventListener("click", () => {
+      if (!state.currentTask) return;
+      startMediaDownload({
+        url: state.currentTask.url,
+        page: state.currentTask.page || null,
+        mode: "audio",
+        audio_format: els.dlAudioFmtSelect?.value || "mp3",
+      });
+    });
+
+    els.downloadsList.addEventListener("click", async (e) => {
+      const cancelBtn = e.target.closest("[data-dl-cancel]");
+      if (cancelBtn) {
+        try {
+          await apiFetch(`/api/downloads/${encodeURIComponent(cancelBtn.dataset.dlCancel)}/cancel`, { method: "POST" });
+          showToast("已取消下载");
+          await loadDownloads(true);
+        } catch (err) {
+          showToast(`取消失败：${err.message}`, "error");
+        }
+        return;
+      }
+      const revealBtn = e.target.closest("[data-dl-reveal]");
+      if (revealBtn) {
+        try {
+          await apiFetch(`/api/downloads/${encodeURIComponent(revealBtn.dataset.dlReveal)}/reveal`, { method: "POST" });
+        } catch (err) {
+          showToast(`打开目录失败：${err.message}`, "error");
+        }
+        return;
+      }
+      const delBtn = e.target.closest("[data-dl-del]");
+      if (delBtn) {
+        try {
+          await apiFetch(`/api/downloads/${encodeURIComponent(delBtn.dataset.dlDel)}`, { method: "DELETE" });
+          showToast("已移除下载记录");
+          await loadDownloads(true);
+        } catch (err) {
+          showToast(`删除失败：${err.message}`, "error");
+        }
+      }
+    });
     els.apiStatusPill.addEventListener("click", openSettings);
     els.calloutOpenSettings.addEventListener("click", openSettings);
     els.closeSettingsBtn.addEventListener("click", closeSettings);
@@ -1344,14 +1571,22 @@
     els.testNotifyBtn.addEventListener("click", async () => {
       els.testNotifyBtn.disabled = true;
       try {
-        if ("Notification" in window && Notification.permission === "default") {
-          await Notification.requestPermission().catch(() => {});
+        if (els.cfgSystemDesktopNotify.checked) {
+          await apiFetch("/api/system/notify-test", { method: "POST" });
+          showToast("已发送 Windows 桌面测试通知", "success");
+        } else if (els.cfgSystemBrowserNotify.checked && "Notification" in window) {
+          if (Notification.permission === "default") {
+            await Notification.requestPermission().catch(() => {});
+          }
+          if (Notification.permission === "granted") {
+            new Notification("BiliNote · 浏览器通知测试", { body: "任务完成后会通过浏览器弹出提醒。" });
+            showToast("已发送浏览器测试通知", "success");
+          } else {
+            showToast("浏览器未授予通知权限", "error");
+          }
+        } else {
+          showToast("请先勾选至少一种通知方式", "error");
         }
-        await apiFetch("/api/system/notify-test", { method: "POST" });
-        if ("Notification" in window && Notification.permission === "granted" && els.cfgSystemBrowserNotify.checked) {
-          showBrowserNotification("BiliNote · 浏览器通知测试", "任务完成后点击此通知可直接回到文档页。", state.currentTaskId);
-        }
-        showToast("已发送桌面测试通知", "success");
       } catch (err) {
         showToast(`发送测试通知失败：${err.message}`, "error");
       } finally {
@@ -1537,6 +1772,7 @@
       if (e.key === "Escape") {
         closeLightbox();
         closeSettings();
+        closeDownloadsDrawer();
       }
     });
   }
@@ -1545,7 +1781,7 @@
   async function init() {
     initTheme();
     bindEvents();
-    await Promise.all([loadConfig(), loadHistory()]);
+    await Promise.all([loadConfig(), loadHistory(), loadDownloads(true)]);
   }
 
   init();

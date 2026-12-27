@@ -2,6 +2,7 @@ import asyncio
 import io
 import json
 import tempfile
+import time
 import unittest
 import zipfile
 from pathlib import Path
@@ -14,6 +15,7 @@ from PIL import Image, ImageDraw
 
 from backend import bilibili as bili, config, desktop, providers, storage, vision
 from backend.audio_asr import ffmpeg, transcribe_audio
+from backend import downloader
 from backend.main import app, events, manager
 from backend.models import ASRConfig, CreateTaskRequest, LLMConfig, VideoMeta, VisionConfig
 from backend.summarizer import parse_summary
@@ -23,6 +25,177 @@ URL = f"https://www.bilibili.com/video/{BV}?p=2"
 META = VideoMeta(bvid=BV, page=2, url=URL, title="测试", cid=22, duration=4)
 REQ = CreateTaskRequest(url=URL, enable_vision=False)
 RAW = '```json-meta\n{"tldr":"总结","keywords":["A"],"chapters":[{"time_sec":2,"title":"标题"}]}\n```\n# 正文'
+
+
+class Downloads(unittest.TestCase):
+    def setUp(self):
+        tmp = self.enterContext(tempfile.TemporaryDirectory(dir=Path(__file__).parent))
+        self.root = Path(tmp)
+        self.enterContext(patch.object(config, "DATA_DIR", self.root))
+        self.manager = downloader.DownloadManager()
+        self.enterContext(patch("backend.main.download_manager", self.manager))
+        self.notify = self.enterContext(patch.object(desktop, "send_desktop_notification"))
+        self.client = self.enterContext(TestClient(app))
+
+    def start(self, **options):
+        with patch.object(providers, "fetch_video_meta", return_value=META):
+            response = self.client.post("/api/downloads", json={"url": URL, **options})
+        self.assertEqual(response.status_code, 200)
+        return "/api/downloads/" + response.json()["id"]
+
+    def finish(self, route):
+        for _ in range(500):
+            job = self.client.get(route).json()
+            if job["status"] == "completed":
+                self.assertEqual(job["progress"], 100)
+                return job
+            self.assertIn(job["status"], ("queued", "running"), job)
+            time.sleep(.01)
+        self.fail("下载超时")
+
+    def tone(self):
+        path = self.root / "tone.m4a"
+        asyncio.run(ffmpeg("-f", "lavfi", "-i", "sine=duration=0.3", path))
+        return path
+
+    def test_filename(self):
+        clean = downloader.sanitize_filename
+        self.assertEqual(clean('..测:*试   标题. ', '../BV1_p2', '.mp4'), "测试 标题_BV1_p2.mp4")
+        self.assertEqual(clean("字" * 90, "id", "mp3"), "字" * 64 + "_id.mp3")
+        self.assertEqual(clean("...\x00", "", "m4a"), "视频_media.m4a")
+
+    def test_download_rejects_private(self):
+        for url in ("http://127.0.0.1", "http://[::1]", "http://169.254.169.254"):
+            self.assertEqual(self.client.post("/api/downloads", json={"url": url}).status_code, 400)
+        self.assertEqual(self.client.get("/api/downloads").json(), [])
+        self.assertEqual(self.client.get("/api/downloads/bad/file").status_code, 404)
+
+    def test_audio_files(self):
+        with patch.object(providers, "download_audio", return_value=self.tone()):
+            for fmt, mime in (("mp3", "audio/mpeg"), ("m4a", "audio/mp4")):
+                route = self.start(mode="audio", audio_format=fmt)
+                job = self.finish(route)
+                path = self.manager.paths[job["id"]]
+                self.assertEqual(path.name, f"测试_{BV}_p2.{fmt}")
+                result = self.client.get(job["download_url"])
+                self.assertEqual(result.headers["content-type"], mime)
+                self.assertIn("filename*=UTF-8''%E6%B5%8B%E8%AF%95", result.headers["content-disposition"])
+                self.assertIn('attachment; filename="', result.headers["content-disposition"])
+                self.assertEqual(len(result.content), job["file_size"])
+                self.assertEqual(result.content, path.read_bytes())
+                log = asyncio.run(ffmpeg("-i", path, "-f", "null", "-"))
+                self.assertIn("Audio: " + ("aac" if fmt == "m4a" else "mp3"), log)
+                with patch("backend.main.os", name="nt") as system, patch("backend.main.subprocess.Popen") as popen:
+                    system.name = "nt"
+                    self.assertEqual(self.client.post(route + "/reveal").status_code, 200)
+                    popen.assert_called_once_with(["explorer", f"/select,{path}"])
+                self.assertEqual(self.client.delete(route).status_code, 200)
+                self.assertFalse(path.exists())
+                self.assertEqual(self.client.get(route).status_code, 404)
+        self.assertEqual(self.notify.call_count, 2)
+
+    def test_m4a_fallback_and_collision(self):
+        async def convert(*args):
+            if "copy" in args:
+                raise RuntimeError
+            return await ffmpeg(*args)
+
+        with patch.object(providers, "download_audio", return_value=self.tone()), \
+             patch("backend.audio_asr.ffmpeg", side_effect=convert) as mock:
+            jobs = [self.finish(self.start(mode="audio", audio_format="m4a")) for _ in range(2)]
+        self.assertEqual(mock.await_count, 4)
+        self.assertIn("192k", mock.await_args.args)
+        self.assertNotEqual(jobs[0]["filename"], jobs[1]["filename"])
+        self.assertEqual(self.client.get("/api/downloads").json(), jobs[::-1])
+
+    def test_cancel_and_delete_active(self):
+        async def stalled(*args):
+            await asyncio.Event().wait()
+
+        with patch.object(providers, "download_audio", side_effect=stalled):
+            route = self.start(mode="audio")
+            self.assertEqual(self.client.get(route + "/file").status_code, 404)
+            self.assertEqual(self.client.post(route + "/cancel").json()["status"], "cancelled")
+            self.assertEqual(self.client.delete(self.start(mode="audio")).status_code, 200)
+            self.assertFalse(self.manager.active)
+            self.assertFalse(list(downloader.downloads_dir().iterdir()))
+
+    def test_unsupported_hls_fails_safely(self):
+        info = {"url": "https://example.com/live.m3u8?token=secret",
+                "protocol": "m3u8_native", "is_live": True,
+                "hls_media_playlist_data": "#EXTM3U"}
+        with patch.object(downloader, "_download_bilibili_dash_video", side_effect=ValueError), \
+             patch.object(downloader.yt_dlp.YoutubeDL, "extract_info", return_value=info), \
+             patch.object(downloader.yt_dlp.YoutubeDL, "dl") as dl:
+            route = self.start()
+            for _ in range(300):
+                job = self.client.get(route).json()
+                if job["status"] == "failed":
+                    break
+                time.sleep(.01)
+            self.assertEqual(job["status"], "failed")
+            self.assertIn("下载失败", job["error"])
+            self.assertNotIn("secret", job["error"])
+            dl.assert_not_called()
+            self.assertFalse(list(downloader.downloads_dir().iterdir()))
+            self.notify.assert_not_called()
+
+    def test_dash(self):
+        video = self.root / "tiny.mp4"
+        asyncio.run(ffmpeg("-f", "lavfi", "-i", "color=size=64x64:duration=0.3", video))
+        media = {"/720": video.read_bytes(), "/audio": self.tone().read_bytes()}
+        seen = []
+
+        def handler(request):
+            seen.append(request.url.path)
+            return httpx.Response(200, content=media[request.url.path])
+
+        def track(name, height=0):
+            return dict(baseUrl=f"https://cdn.example.com/{name}", height=height)
+
+        dash = dict(video=[track(h, h) for h in (480, 720, 1080)], audio=[track("audio")])
+        replies = [{"wbi_img": {"img_url": "a"*32, "sub_url": "b"*32}}, {"dash": dash}]
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        with patch.object(bili, "client", return_value=httpx.AsyncClient()), \
+             patch.object(bili, "fetch", side_effect=replies) as fetch, \
+             patch.object(providers, "_check_destination"), \
+             patch.object(httpx, "AsyncClient", return_value=client), \
+             patch.object(downloader, "_download_generic_video", side_effect=AssertionError):
+            route = self.start(quality="720p")
+            job = self.finish(route)
+        self.assertEqual(fetch.await_args.kwargs["qn"], 64)
+        self.assertEqual(fetch.await_args.kwargs["fnval"], 16)
+        self.assertEqual(seen, ["/720", "/audio"])
+        self.assertEqual(self.client.get(route + "/file").headers["content-type"], "video/mp4")
+        log = asyncio.run(ffmpeg("-i", self.manager.paths[job["id"]], "-f", "null", "-"))
+        self.assertIn("Video:", log)
+        self.assertIn("Audio:", log)
+        self.manager.paths[job["id"]] = video
+        self.assertEqual(self.client.get(route + "/file").status_code, 404)
+        self.assertEqual(self.client.post(route + "/reveal").status_code, 404)
+        self.client.delete(route)
+        self.assertTrue(video.exists())
+
+    def test_generic_fallback(self):
+        video = self.root / "tiny.mp4"
+        asyncio.run(ffmpeg("-f", "lavfi", "-i", "color=size=64x64:duration=0.3", video))
+        audio = self.tone()
+        seen = []
+
+        def extract(ydl, url, download):
+            seen.append(ydl.params["format"])
+            return {"requested_formats": [{"url": f"https://example.com/{x}"} for x in ("v", "a")]}
+
+        def dl(ydl, name, info):
+            ydl.params["progress_hooks"][0]({"total_bytes": 2, "downloaded_bytes": 1})
+            Path(name).write_bytes((video if info["url"].endswith("v") else audio).read_bytes())
+            return True, True
+
+        with patch.object(downloader, "_download_bilibili_dash_video", side_effect=ValueError), \
+             patch.object(downloader.yt_dlp.YoutubeDL, "extract_info", extract), \
+             patch.object(downloader.yt_dlp.YoutubeDL, "dl", dl):
+            self.finish(self.start(quality="480p"))
+        self.assertIn("height<=480", seen[0])
 
 
 class Routes(unittest.TestCase):

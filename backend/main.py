@@ -1,14 +1,16 @@
 import asyncio
 import io
 import json
+import os
 import re
+import subprocess
 import time
 import wave
 import zipfile
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 import httpx
 from fastapi import FastAPI, HTTPException
@@ -21,11 +23,14 @@ from PIL import Image
 
 from . import bilibili, config, desktop, providers, storage
 from .audio_asr import check_local_asr, recognize
+from .downloader import DownloadManager
+from .models import CreateDownloadRequest, DownloadJobItem
 from .models import AppConfig, AutostartRequest, ConfigTestRequest, CreateTaskRequest, VideoPreviewRequest
 from .pipeline import TaskManager, TERMINAL, failure
 from .vision import image_part
 
 manager = TaskManager()
+download_manager = DownloadManager()
 FRONTEND = Path(__file__).resolve().parent.parent / "frontend"
 
 
@@ -38,7 +43,7 @@ async def lifespan(app):
         jobs = list(manager.active_tasks.values())
         for job in jobs:
             job.cancel()
-        await asyncio.gather(*jobs, return_exceptions=True)
+        await asyncio.gather(download_manager.shutdown(), *jobs, return_exceptions=True)
 
 
 app = FastAPI(lifespan=lifespan)
@@ -163,6 +168,71 @@ async def resolve(operation):
 @app.post("/api/video/preview")
 async def preview(req: VideoPreviewRequest):
     return await resolve(providers.fetch_video_meta(req.url, None, config.load_config()))
+
+
+@app.post("/api/downloads")
+async def create_download(req: CreateDownloadRequest) -> DownloadJobItem:
+    return await resolve(download_manager.start_download(req))
+
+
+@app.get("/api/downloads")
+async def downloads() -> list[DownloadJobItem]:
+    return download_manager.list_jobs()
+
+
+@app.get("/api/downloads/{job_id}")
+async def download_detail(job_id: str) -> DownloadJobItem:
+    try:
+        return download_manager.get_job(job_id)
+    except KeyError:
+        raise HTTPException(404, "下载任务不存在") from None
+
+
+@app.post("/api/downloads/{job_id}/cancel")
+async def cancel_download(job_id: str) -> DownloadJobItem:
+    try:
+        return await download_manager.cancel_job(job_id)
+    except KeyError:
+        raise HTTPException(404, "下载任务不存在") from None
+
+
+def _download_file(job_id):
+    try:
+        return download_manager.get_safe_file(job_id)
+    except (KeyError, OSError):
+        raise HTTPException(404, "下载文件不存在") from None
+
+
+@app.get("/api/downloads/{job_id}/file")
+async def download_file(job_id: str):
+    job, path = _download_file(job_id)
+    media = {".mp4": "video/mp4", ".mp3": "audio/mpeg", ".m4a": "audio/mp4"}
+    disposition = (f'attachment; filename="{job.id}{path.suffix}"; '
+                   f"filename*=UTF-8''{quote(job.filename, safe='')}")
+    return FileResponse(path, media_type=media[path.suffix], headers={"Content-Disposition": disposition})
+
+
+@app.post("/api/downloads/{job_id}/reveal")
+async def reveal_download(job_id: str):
+    _, path = _download_file(job_id)
+    if os.name != "nt":
+        raise HTTPException(501, "仅支持 Windows 资源管理器")
+    try:
+        subprocess.Popen(["explorer", f"/select,{path}"])
+    except OSError:
+        raise HTTPException(500, "无法打开资源管理器") from None
+    return {"ok": True}
+
+
+@app.delete("/api/downloads/{job_id}")
+async def delete_download(job_id: str):
+    try:
+        await download_manager.delete_job(job_id)
+    except KeyError:
+        raise HTTPException(404, "下载任务不存在") from None
+    except OSError:
+        raise HTTPException(409, "无法删除文件，请检查文件是否被占用") from None
+    return {"ok": True}
 
 
 @app.post("/api/tasks")
