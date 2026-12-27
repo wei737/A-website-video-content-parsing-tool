@@ -1,0 +1,563 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>BiliNote · B站视频智能总结</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Left Sidebar: History -->
+    <aside class="sidebar" id="sidebar">
+      <div class="sidebar-top">
+        <div class="brand" id="brandHomeBtn" title="返回新建总结">
+          <div class="brand-logo" aria-hidden="true">
+            <svg viewBox="0 0 28 28" fill="none" xmlns="http://www.w3.org/2000/svg">
+              <rect x="2" y="6" width="24" height="18" rx="5.5" stroke="currentColor" stroke-width="2.2"/>
+              <path d="M9.5 3.5L12.5 6.5M18.5 3.5L15.5 6.5" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>
+              <path d="M11.5 12.2L17.2 15L11.5 17.8V12.2Z" fill="currentColor"/>
+            </svg>
+          </div>
+          <div class="brand-text">
+            <span class="brand-name">BiliNote</span>
+            <span class="brand-sub">视频多模态总结</span>
+          </div>
+        </div>
+
+        <button class="btn-new" id="newTaskBtn" type="button">
+          <svg viewBox="0 0 20 20" fill="none"><path d="M10 4.5V15.5M4.5 10H15.5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+          <span>新建视频总结</span>
+        </button>
+
+        <div class="history-search-wrap">
+          <svg class="search-icon" viewBox="0 0 20 20" fill="none"><circle cx="9" cy="9" r="5.5" stroke="currentColor" stroke-width="1.7"/><path d="M13.2 13.2L16.5 16.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+          <input type="text" id="historySearch" class="history-search" placeholder="搜索历史记录或 BV 号..." autocomplete="off" />
+        </div>
+      </div>
+
+      <div class="history-section-label">
+        <span>历史记录</span>
+        <span class="history-count" id="historyCount">0</span>
+      </div>
+
+      <div class="history-list" id="historyList">
+        <div class="history-empty">暂无历史记录</div>
+      </div>
+    </aside>
+
+    <!-- Main Workspace -->
+    <div class="main-area">
+      <!-- Top Bar -->
+      <header class="topbar">
+        <div class="topbar-left">
+          <button class="icon-btn mobile-only" id="sidebarToggleBtn" type="button" title="切换侧边栏">
+            <svg viewBox="0 0 20 20" fill="none"><path d="M3.5 5.5H16.5M3.5 10H16.5M3.5 14.5H16.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+          </button>
+          <div class="topbar-breadcrumb" id="topbarTitle">新建总结</div>
+        </div>
+
+        <div class="topbar-right">
+          <button class="api-status-pill" id="apiStatusPill" type="button" title="点击配置大模型与识别接口">
+            <span class="status-dot" id="apiStatusDot"></span>
+            <span id="apiStatusText">检查配置中...</span>
+          </button>
+
+          <button class="icon-btn" id="themeToggleBtn" type="button" title="切换深色/浅色主题">
+            <svg class="icon-sun" viewBox="0 0 20 20" fill="none"><circle cx="10" cy="10" r="3.5" stroke="currentColor" stroke-width="1.7"/><path d="M10 2.5V4.2M10 15.8V17.5M2.5 10H4.2M15.8 10H17.5M4.7 4.7L5.9 5.9M14.1 14.1L15.3 15.3M15.3 4.7L14.1 5.9M5.9 14.1L4.7 15.3" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+            <svg class="icon-moon" viewBox="0 0 20 20" fill="none"><path d="M15.8 12.6A6.5 6.5 0 0 1 7.4 4.2a6.6 6.6 0 1 0 8.4 8.4Z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg>
+          </button>
+
+          <button class="btn-outline btn-sm" id="openSettingsBtn" type="button">
+            <svg viewBox="0 0 20 20" fill="none"><circle cx="10" cy="10" r="2.7" stroke="currentColor" stroke-width="1.7"/><path d="M10 3.2V4.8M10 15.2V16.8M3.2 10H4.8M15.2 10H16.8M5.2 5.2L6.3 6.3M13.7 13.7L14.8 14.8M14.8 5.2L13.7 6.3M6.3 13.7L5.2 14.8" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+            <span>接口设置</span>
+          </button>
+        </div>
+      </header>
+
+      <!-- Scrollable Main Content -->
+      <main class="main-scroll" id="mainScroll">
+        <!-- VIEW 1: New Task / Studio Input -->
+        <section class="view-home" id="homeView">
+          <div class="hero-box">
+            <div class="hero-badge">
+              <span class="badge-spark">✦</span>
+              <span>字幕 · 音频识别 · 视觉关键帧 · 多模态深度笔记</span>
+            </div>
+            <h1 class="hero-title">把长视频压缩成一份好读的知识文档</h1>
+            <p class="hero-desc">
+              粘贴任意 B 站网页端视频链接，自动结合字幕、语音转写与关键画面（PPT/图表/公式），生成带可点击时间空降的结构化总结。
+            </p>
+
+            <!-- URL Input Bar -->
+            <form class="url-composer" id="analyzeForm">
+              <div class="url-input-wrap">
+                <svg class="link-icon" viewBox="0 0 20 20" fill="none"><path d="M8.5 11.5L11.5 8.5M7 13.5L5.5 15a2.83 2.83 0 0 1-4-4L3 9.5M13 6.5L14.5 5a2.83 2.83 0 1 1 4 4L17 10.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+                <input
+                  type="text"
+                  id="videoUrlInput"
+                  class="url-input"
+                  placeholder="粘贴 B 站视频链接（支持 bilibili.com/video/BV... 或 b23.tv 短链）"
+                  autocomplete="off"
+                  required
+                />
+                <button type="button" class="clear-url-btn hidden" id="clearUrlBtn" title="清空链接">✕</button>
+              </div>
+              <button type="submit" class="btn-primary btn-submit" id="startAnalyzeBtn">
+                <span>开始总结</span>
+                <svg viewBox="0 0 20 20" fill="none"><path d="M4.5 10H15.5M11 5.5L15.5 10L11 14.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              </button>
+            </form>
+
+            <!-- Preview Card (populated when valid URL pasted) -->
+            <div class="preview-card hidden" id="videoPreviewCard">
+              <div class="preview-thumb-wrap">
+                <img id="previewCover" src="" alt="视频封面" />
+                <span class="preview-duration" id="previewDuration">00:00</span>
+              </div>
+              <div class="preview-info">
+                <div class="preview-title" id="previewTitle">正在识别视频信息...</div>
+                <div class="preview-meta">
+                  <span id="previewUploader">UP主</span>
+                  <span class="dot-sep">·</span>
+                  <span id="previewBvid">BV...</span>
+                </div>
+                <div class="preview-page-wrap hidden" id="previewPageWrap">
+                  <label for="previewPageSelect">选择分 P：</label>
+                  <select id="previewPageSelect" class="select-compact"></select>
+                </div>
+              </div>
+            </div>
+
+            <!-- Options Panel -->
+            <div class="options-card">
+              <div class="option-row">
+                <div class="option-label">总结深度</div>
+                <div class="segmented" id="detailLevelGroup" role="radiogroup">
+                  <button type="button" class="seg-btn" data-value="brief">精简速览</button>
+                  <button type="button" class="seg-btn active" data-value="standard">标准笔记</button>
+                  <button type="button" class="seg-btn" data-value="deep">深度精读</button>
+                </div>
+              </div>
+
+              <div class="option-divider"></div>
+
+              <div class="option-toggles">
+                <label class="toggle-chip" title="当视频没有 B 站字幕时，自动下载音轨并进行语音转文字">
+                  <input type="checkbox" id="optEnableAudio" checked />
+                  <span class="chip-box">
+                    <span class="chip-icon">🎙</span>
+                    <span class="chip-text">
+                      <strong>音频识别 (ASR)</strong>
+                      <small>无字幕时自动听写音轨</small>
+                    </span>
+                  </span>
+                </label>
+
+                <label class="toggle-chip" title="提取视频场景切换关键帧，并用多模态视觉模型分析 PPT、图表与公式">
+                  <input type="checkbox" id="optEnableVision" checked />
+                  <span class="chip-box">
+                    <span class="chip-icon">🖼</span>
+                    <span class="chip-text">
+                      <strong>图像识别辅助</strong>
+                      <small>提取关键帧解析 PPT/图表</small>
+                    </span>
+                  </span>
+                </label>
+
+                <label class="toggle-chip" title="忽略已保存的字幕，强制使用语音识别重新转写">
+                  <input type="checkbox" id="optForceAsr" />
+                  <span class="chip-box">
+                    <span class="chip-icon">⚡</span>
+                    <span class="chip-text">
+                      <strong>强制音频转写</strong>
+                      <small>跳过 B 站自带字幕</small>
+                    </span>
+                  </span>
+                </label>
+
+                <label class="toggle-chip" title="忽略本地历史缓存，重新抓取并生成总结">
+                  <input type="checkbox" id="optForceRefresh" />
+                  <span class="chip-box">
+                    <span class="chip-icon">↻</span>
+                    <span class="chip-text">
+                      <strong>忽略缓存重算</strong>
+                      <small>强制重新生成文档</small>
+                    </span>
+                  </span>
+                </label>
+              </div>
+
+              <div class="vision-extra-row" id="visionExtraRow">
+                <label for="optMaxFrames">关键帧上限：<strong id="optMaxFramesVal">8</strong> 帧</label>
+                <input type="range" id="optMaxFrames" min="3" max="16" value="8" />
+              </div>
+            </div>
+
+            <!-- Quick Setup Hint (shown if no LLM key yet) -->
+            <div class="setup-callout hidden" id="setupCallout">
+              <div class="setup-callout-text">
+                <strong>开始前只需一步：</strong>点击右上角「接口设置」填入你的大模型 API Key（支持 DeepSeek、通义千问、硅基流动、OpenAI、智谱、Gemini 等）。
+              </div>
+              <button type="button" class="btn-outline btn-sm" id="calloutOpenSettings">去配置 API</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- VIEW 2: Task Progress & Result Workspace -->
+        <section class="view-task hidden" id="taskView">
+          <!-- Progress Panel (visible during queued/running or failed) -->
+          <div class="progress-card hidden" id="progressCard">
+            <div class="progress-header">
+              <div>
+                <h2 class="progress-title" id="progressTitle">正在解析视频...</h2>
+                <p class="progress-subtitle" id="progressMessage">准备任务中</p>
+              </div>
+              <div class="progress-actions">
+                <span class="progress-pct" id="progressPct">0%</span>
+                <button type="button" class="btn-outline btn-sm btn-danger-ghost" id="cancelTaskBtn">取消任务</button>
+              </div>
+            </div>
+
+            <div class="progress-track">
+              <div class="progress-fill" id="progressFill" style="width: 0%"></div>
+            </div>
+
+            <div class="stage-stepper" id="stageStepper">
+              <div class="stage-step" data-stage="parsing"><span class="step-dot"></span><span>解析元信息</span></div>
+              <div class="stage-step" data-stage="subtitle"><span class="step-dot"></span><span>获取字幕</span></div>
+              <div class="stage-step" data-stage="audio_asr"><span class="step-dot"></span><span>音频识别</span></div>
+              <div class="stage-step" data-stage="vision"><span class="step-dot"></span><span>画面抽帧识图</span></div>
+              <div class="stage-step" data-stage="summarizing"><span class="step-dot"></span><span>大模型总结</span></div>
+            </div>
+
+            <div class="error-banner hidden" id="taskErrorBanner">
+              <div class="error-banner-body">
+                <strong>任务执行遇到问题：</strong>
+                <span id="taskErrorText"></span>
+              </div>
+              <button type="button" class="btn-outline btn-sm" id="retryFailedBtn">返回重试</button>
+            </div>
+
+            <details class="log-details" open>
+              <summary>查看实时执行日志</summary>
+              <div class="log-list" id="progressLogList"></div>
+            </details>
+          </div>
+
+          <!-- Completed Summary Workspace -->
+          <div class="result-workspace hidden" id="resultWorkspace">
+            <!-- Video Header Card -->
+            <div class="video-banner">
+              <div class="banner-thumb">
+                <img id="resCover" src="" alt="视频封面" />
+                <span class="preview-duration" id="resDuration">00:00</span>
+              </div>
+              <div class="banner-info">
+                <a class="banner-title" id="resTitleLink" href="#" target="_blank" rel="noopener noreferrer">视频标题</a>
+                <div class="banner-meta-row">
+                  <span class="meta-pill" id="resUploader">UP主</span>
+                  <span class="meta-pill" id="resBvid">BV</span>
+                  <span class="meta-pill pill-accent" id="resSourceBadge">字幕</span>
+                  <span class="meta-pill pill-blue hidden" id="resVisionBadge">关键帧</span>
+                  <span class="meta-pill" id="resDetailBadge">标准笔记</span>
+                </div>
+                <div class="banner-actions">
+                  <button type="button" class="btn-primary btn-sm" id="copyMdBtn">复制 Markdown</button>
+                  <button type="button" class="btn-outline btn-sm" id="downloadMdBtn">下载 .md</button>
+                  <button type="button" class="btn-outline btn-sm" id="downloadZipBtn">导出图文包 .zip</button>
+                  <button type="button" class="btn-ghost btn-sm" id="reanalyzeBtn">重新分析</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- TL;DR Highlight -->
+            <div class="tldr-card hidden" id="tldrCard">
+              <div class="tldr-label">核心速览 · TL;DR</div>
+              <p class="tldr-text" id="tldrText"></p>
+              <div class="keyword-list" id="keywordList"></div>
+            </div>
+
+            <!-- Tabs & Reader Grid -->
+            <div class="reader-layout">
+              <div class="reader-main">
+                <div class="tab-bar" role="tablist">
+                  <button type="button" class="tab-btn active" data-tab="summary">总结文档</button>
+                  <button type="button" class="tab-btn" data-tab="frames">关键帧画廊 <span class="tab-badge" id="framesTabCount">0</span></button>
+                  <button type="button" class="tab-btn" data-tab="transcript">原始逐字稿 <span class="tab-badge" id="transcriptTabCount">0</span></button>
+                  <button type="button" class="tab-btn" data-tab="logs">执行日志</button>
+                </div>
+
+                <!-- Tab 1: Rendered Markdown -->
+                <article class="tab-panel markdown-body" id="tabSummary"></article>
+
+                <!-- Tab 2: Keyframes Gallery -->
+                <div class="tab-panel hidden" id="tabFrames">
+                  <div class="frames-grid" id="framesGrid"></div>
+                </div>
+
+                <!-- Tab 3: Transcript -->
+                <div class="tab-panel hidden" id="tabTranscript">
+                  <div class="transcript-toolbar">
+                    <input type="text" id="transcriptFilter" class="input-text" placeholder="搜索逐字稿关键词..." />
+                  </div>
+                  <div class="transcript-list" id="transcriptList"></div>
+                </div>
+
+                <!-- Tab 4: Logs -->
+                <div class="tab-panel hidden" id="tabLogs">
+                  <div class="log-list" id="resultLogList"></div>
+                </div>
+              </div>
+
+              <!-- Sticky Chapter Rail -->
+              <aside class="chapter-rail" id="chapterRail">
+                <div class="rail-header">
+                  <span>章节空降导航</span>
+                  <small>点击跳转 B 站</small>
+                </div>
+                <div class="chapter-list" id="chapterList">
+                  <div class="rail-empty">暂无章节目录</div>
+                </div>
+              </aside>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- Settings Slide-Over Drawer -->
+  <div class="drawer-backdrop hidden" id="settingsBackdrop"></div>
+  <aside class="settings-drawer hidden" id="settingsDrawer" aria-label="接口与模型设置">
+    <div class="drawer-header">
+      <div>
+        <h2>模型与接口设置</h2>
+        <p>所有密钥仅保存在本地 <code>data/config.json</code>，不会上传至第三方。</p>
+      </div>
+      <button type="button" class="icon-btn" id="closeSettingsBtn" title="关闭">✕</button>
+    </div>
+
+    <div class="drawer-body">
+      <!-- Section 1: Main LLM -->
+      <section class="cfg-section">
+        <div class="cfg-section-head">
+          <h3>1. 主大模型 API（综合总结）</h3>
+          <button type="button" class="btn-ghost btn-xs" id="testLlmBtn">测试连通性</button>
+        </div>
+
+        <div class="form-grid">
+          <div class="form-field">
+            <label for="cfgLlmPreset">快捷预设模板</label>
+            <select id="cfgLlmPreset" class="input-text"></select>
+          </div>
+          <div class="form-field">
+            <label for="cfgLlmModel">模型名称 (Model)</label>
+            <input type="text" id="cfgLlmModel" class="input-text" placeholder="如 deepseek-chat / gpt-4o-mini / qwen-plus" />
+          </div>
+          <div class="form-field full">
+            <label for="cfgLlmBaseUrl">API Base URL (OpenAI 兼容)</label>
+            <input type="text" id="cfgLlmBaseUrl" class="input-text" placeholder="https://api.deepseek.com/v1" />
+          </div>
+          <div class="form-field full">
+            <label for="cfgLlmApiKey">API Key <span class="key-badge" id="llmKeyBadge"></span></label>
+            <div class="secret-wrap">
+              <input type="password" id="cfgLlmApiKey" class="input-text secret-input" placeholder="请输入 API Key（保存后加密显示，点击可查看明文）" autocomplete="off" />
+              <button type="button" class="eye-btn" data-target="cfgLlmApiKey" title="点击切换明文/密文显示">👁</button>
+            </div>
+          </div>
+        </div>
+        <div class="test-result hidden" id="testLlmResult"></div>
+      </section>
+
+      <!-- Section 2: Vision -->
+      <section class="cfg-section">
+        <div class="cfg-section-head">
+          <h3>2. 图像识别模型（关键帧分析）</h3>
+          <button type="button" class="btn-ghost btn-xs" id="testVisionBtn">测试视觉接口</button>
+        </div>
+
+        <label class="switch-row">
+          <input type="checkbox" id="cfgVisionEnabled" />
+          <span>默认开启图像关键帧辅助分析</span>
+        </label>
+        <label class="switch-row">
+          <input type="checkbox" id="cfgVisionUseMain" />
+          <span>复用主大模型的 Base URL 和 API Key</span>
+        </label>
+
+        <div class="form-grid">
+          <div class="form-field">
+            <label for="cfgVisionPreset">视觉预设模板</label>
+            <select id="cfgVisionPreset" class="input-text"></select>
+          </div>
+          <div class="form-field">
+            <label for="cfgVisionModel">视觉模型 (需支持图片输入)</label>
+            <input type="text" id="cfgVisionModel" class="input-text" placeholder="如 gpt-4o-mini / qwen-vl-max / gemini-2.5-flash" />
+          </div>
+          <div class="form-field full vision-custom-api">
+            <label for="cfgVisionBaseUrl">独立视觉 API Base URL</label>
+            <input type="text" id="cfgVisionBaseUrl" class="input-text" placeholder="https://api.siliconflow.cn/v1" />
+          </div>
+          <div class="form-field full vision-custom-api">
+            <label for="cfgVisionApiKey">独立视觉 API Key <span class="key-badge" id="visionKeyBadge"></span></label>
+            <div class="secret-wrap">
+              <input type="password" id="cfgVisionApiKey" class="input-text secret-input" placeholder="请输入视觉 API Key（保存后加密显示，点击可查看明文）" autocomplete="off" />
+              <button type="button" class="eye-btn" data-target="cfgVisionApiKey" title="点击切换明文/密文显示">👁</button>
+            </div>
+          </div>
+          <div class="form-field">
+            <label for="cfgVisionMaxFrames">默认抽帧上限 (2-20)</label>
+            <input type="number" id="cfgVisionMaxFrames" class="input-text" min="2" max="20" value="8" />
+          </div>
+          <div class="form-field">
+            <label for="cfgVisionThreshold">场景切换灵敏度 (0.05-0.9)</label>
+            <input type="number" id="cfgVisionThreshold" class="input-text" min="0.05" max="0.9" step="0.02" value="0.28" />
+          </div>
+        </div>
+        <div class="test-result hidden" id="testVisionResult"></div>
+      </section>
+
+      <!-- Section 3: Audio ASR -->
+      <section class="cfg-section">
+        <div class="cfg-section-head">
+          <h3>3. 音频语音识别（ASR）</h3>
+          <button type="button" class="btn-ghost btn-xs" id="testAsrBtn">测试 ASR 配置</button>
+        </div>
+
+        <label class="switch-row">
+          <input type="checkbox" id="cfgAsrEnabled" />
+          <span>无字幕时自动提取音轨并转文字</span>
+        </label>
+
+        <div class="form-grid">
+          <div class="form-field">
+            <label for="cfgAsrMode">识别引擎模式</label>
+            <select id="cfgAsrMode" class="input-text">
+              <option value="api">云端 Whisper / SenseVoice API</option>
+              <option value="local">本地 faster-whisper（离线免费）</option>
+            </select>
+          </div>
+          <div class="form-field">
+            <label for="cfgAsrLanguage">主要语种</label>
+            <input type="text" id="cfgAsrLanguage" class="input-text" placeholder="zh" value="zh" />
+          </div>
+        </div>
+
+        <div id="asrLocalFields" class="hidden" style="margin-top: 11px;">
+          <div class="form-grid">
+            <div class="form-field full">
+              <label for="cfgAsrLocalModel">本地 Whisper 模型</label>
+              <select id="cfgAsrLocalModel" class="input-text">
+                <option value="small">small（推荐，平衡速度与中文准确率）</option>
+                <option value="base">base（极快，轻量）</option>
+                <option value="medium">medium（更高精度）</option>
+                <option value="large-v3-turbo">large-v3-turbo（高精度加速版）</option>
+                <option value="tiny">tiny（最快，仅作轻量测试）</option>
+              </select>
+              <p class="field-hint">模型保存在本地项目目录 <code>data/models/</code>，离线可用且支持自动 GPU/CPU 加速。</p>
+            </div>
+          </div>
+        </div>
+
+        <div id="asrApiFields" style="margin-top: 11px;">
+          <label class="switch-row">
+            <input type="checkbox" id="cfgAsrUseMain" />
+            <span>复用主大模型的 Base URL 和 API Key</span>
+          </label>
+          <div class="form-grid">
+            <div class="form-field">
+              <label for="cfgAsrPreset">ASR 预设模板</label>
+              <select id="cfgAsrPreset" class="input-text"></select>
+            </div>
+            <div class="form-field">
+              <label for="cfgAsrModel">ASR 模型名称</label>
+              <input type="text" id="cfgAsrModel" class="input-text" placeholder="FunAudioLLM/SenseVoiceSmall / whisper-1" />
+            </div>
+            <div class="form-field full asr-custom-api">
+              <label for="cfgAsrBaseUrl">ASR API Base URL</label>
+              <input type="text" id="cfgAsrBaseUrl" class="input-text" placeholder="https://api.siliconflow.cn/v1" />
+            </div>
+            <div class="form-field full asr-custom-api">
+              <label for="cfgAsrApiKey">ASR API Key <span class="key-badge" id="asrKeyBadge"></span></label>
+              <div class="secret-wrap">
+                <input type="password" id="cfgAsrApiKey" class="input-text secret-input" placeholder="请输入 ASR API Key（保存后加密显示，点击可查看明文）" autocomplete="off" />
+                <button type="button" class="eye-btn" data-target="cfgAsrApiKey" title="点击切换明文/密文显示">👁</button>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="test-result hidden" id="testAsrResult"></div>
+      </section>
+
+      <!-- Section 4: Bilibili Cookie -->
+      <section class="cfg-section">
+        <div class="cfg-section-head">
+          <h3>4. B 站登录凭据（可选）</h3>
+        </div>
+        <div class="form-field full">
+          <label for="cfgBiliSessdata">SESSDATA Cookie <span class="key-badge" id="sessdataBadge"></span></label>
+          <div class="secret-wrap">
+            <input type="password" id="cfgBiliSessdata" class="input-text secret-input" placeholder="可选：填入后可优先拉取 B 站官方 AI 字幕" autocomplete="off" />
+            <button type="button" class="eye-btn" data-target="cfgBiliSessdata" title="点击切换明文/密文显示">👁</button>
+          </div>
+          <p class="field-hint">
+            获取方式：浏览器登录 B 站 → 按 F12 打开开发者工具 → Application / 存储 → Cookies → bilibili.com → 复制 <code>SESSDATA</code> 的值。不填也可通过音频识别正常工作。
+          </p>
+        </div>
+      </section>
+
+      <!-- Section 5: Desktop Notification & Autostart -->
+      <section class="cfg-section">
+        <div class="cfg-section-head">
+          <h3>5. 桌面通知与后台运行</h3>
+          <button type="button" class="btn-ghost btn-xs" id="testNotifyBtn">发送测试通知</button>
+        </div>
+
+        <label class="switch-row">
+          <input type="checkbox" id="cfgSystemDesktopNotify" checked />
+          <span>解析完成后弹出 Windows 桌面通知（即使浏览器最小化也能收到）</span>
+        </label>
+        <label class="switch-row">
+          <input type="checkbox" id="cfgSystemBrowserNotify" checked />
+          <span>开启浏览器后台标签页通知（点击通知可直接回到总结页）</span>
+        </label>
+        <label class="switch-row">
+          <input type="checkbox" id="cfgSystemAutostart" />
+          <span>Windows 开机自启动（静默驻留右下角托盘，不弹出黑框窗口）</span>
+        </label>
+
+        <p class="field-hint" id="systemModeHint">
+          运行模式：检测中...（双击 <code>BiliNote.vbs</code> 或 <code>start.bat</code> 即可无终端窗口后台运行，右键右下角托盘图标可随时打开网页或退出服务）
+        </p>
+      </section>
+    </div>
+
+    <div class="drawer-footer">
+      <button type="button" class="btn-outline" id="cancelSettingsBtn">取消</button>
+      <button type="button" class="btn-primary" id="saveSettingsBtn">保存设置</button>
+    </div>
+  </aside>
+
+  <!-- Image Lightbox Modal -->
+  <div class="lightbox hidden" id="lightboxModal" role="dialog" aria-modal="true">
+    <div class="lightbox-backdrop" id="lightboxBackdrop"></div>
+    <div class="lightbox-content">
+      <button type="button" class="lightbox-close" id="lightboxClose" title="关闭">✕</button>
+      <img id="lightboxImg" src="" alt="关键帧大图" />
+      <div class="lightbox-caption">
+        <div>
+          <strong id="lightboxTitle"></strong>
+          <p id="lightboxDesc"></p>
+        </div>
+        <a id="lightboxJump" class="btn-primary btn-sm" href="#" target="_blank" rel="noopener noreferrer">空降 B 站此处 ↗</a>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Container -->
+  <div class="toast-container" id="toastContainer"></div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,245 @@
+import asyncio
+import io
+import json
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+
+import httpx
+from fastapi.testclient import TestClient
+from PIL import Image, ImageDraw
+
+from backend import bilibili as bili, config, desktop, storage, vision
+from backend.audio_asr import ffmpeg, transcribe_audio
+from backend.main import app, events, manager
+from backend.models import ASRConfig, CreateTaskRequest, LLMConfig, VideoMeta, VisionConfig
+from backend.summarizer import parse_summary
+
+BV = "BV1xx411c7mD"
+URL = f"https://www.bilibili.com/video/{BV}?p=2"
+META = VideoMeta(bvid=BV, page=2, url=URL, title="测试", cid=22, duration=4)
+REQ = CreateTaskRequest(url=URL, enable_vision=False)
+RAW = '```json-meta\n{"tldr":"总结","keywords":["A"],"chapters":[{"time_sec":2,"title":"标题"}]}\n```\n# 正文'
+
+
+class Routes(unittest.TestCase):
+    def setUp(self):
+        tmp = self.enterContext(tempfile.TemporaryDirectory(dir=Path(__file__).parent))
+        self.enterContext(patch.object(config, "DATA_DIR", Path(tmp)))
+        self.client = self.enterContext(TestClient(app))
+
+    def test_config(self):
+        invalid = self.client.put("/api/config", json={"bilibili":{"sessdata":"hidden;cookie"}})
+        self.assertEqual(invalid.status_code, 422)
+        self.assertNotIn("hidden", invalid.text)
+        cfg = self.client.get("/api/config").json()
+        self.assertFalse(cfg["has_llm_key"])
+        cfg["llm"]["api_key"] = "sk-1234567890"
+        cfg["vision"]["api_key"] = "tiny"
+        cfg["bilibili"]["sessdata"] = "cookie-value"
+        masked = self.client.put("/api/config", json=cfg).json()
+        self.assertTrue(masked["has_sessdata"])
+        self.assertEqual(masked["llm"]["api_key"], "sk-****7890")
+        self.assertNotIn("tiny", json.dumps(masked))
+        masked["bilibili"]["sessdata"] = "__KEEP__"
+        masked["vision"]["api_key"] = ""
+        self.client.put("/api/config", json=masked)
+        saved = config.load_config()
+        self.assertEqual(saved.llm.api_key, "sk-1234567890")
+        self.assertEqual(saved.bilibili.sessdata, "cookie-value")
+        self.assertEqual(saved.vision.api_key, "")
+        secrets = self.client.get("/api/config/secrets").json()
+        self.assertEqual(secrets["llm_api_key"], "sk-1234567890")
+        self.assertEqual(secrets["vision_api_key"], "")
+        self.assertEqual(secrets["bilibili_sessdata"], "cookie-value")
+        self.assertEqual(config.resolve_vision_credentials(saved)[1], saved.llm.api_key)
+        result = self.client.post("/api/config/test", json={"target":"llm","base_url":"https://other.invalid"})
+        self.assertFalse(result.json()["ok"])
+        with patch.object(desktop, "get_autostart_enabled", return_value=False), \
+             patch.object(desktop, "set_autostart_enabled", return_value=True) as set_auto, \
+             patch.object(desktop, "send_desktop_notification", return_value=True) as send_notif:
+            st = self.client.get("/api/system/status").json()
+            self.assertFalse(st["autostart"])
+            self.assertTrue(st["desktop_notify"])
+            res = self.client.put("/api/system/autostart", json={"enabled": True}).json()
+            self.assertTrue(res["autostart"])
+            set_auto.assert_called_once_with(True)
+            nt = self.client.post("/api/system/notify-test").json()
+            self.assertTrue(nt["ok"])
+            send_notif.assert_called_once()
+
+    def test_crud_and_cache(self):
+        task = storage.create_task(META, REQ)
+        self.assertIsNone(storage.find_cached_task(BV, 2, "standard", False))
+        storage.append_log(task.id, "completed", 100, "完成", status="completed")
+        self.assertEqual(storage.find_cached_task(BV, 2, "standard", False).id, task.id)
+        self.assertIsNone(storage.find_cached_task(BV, 2, "standard", True))
+        self.assertEqual(self.client.get("/api/tasks").json()[0]["progress"], 100)
+        url = "/api/tasks/" + task.id
+        self.assertEqual(self.client.get(url).json()["logs"][0]["message"], "完成")
+        self.assertTrue(self.client.delete(url).json()["ok"])
+        self.assertEqual(self.client.get(url).status_code, 404)
+
+    def test_frames_proxy_export(self):
+        tid = storage.create_task(META, REQ).id
+        frames = storage.get_frames_dir(tid)
+        frames.mkdir(parents=True)
+        name = "frame_01_0002s.jpg"
+        (frames / name).write_bytes(b"jpg")
+        root = f"/api/tasks/{tid}"
+        prefix = root + "/frames/"
+        self.assertEqual(self.client.get(prefix + name).content, b"jpg")
+        for bad in ("%2e%2e%2fconfig.json", "..%5C" + name, "other.jpg", "frame_foo.jpg%00"):
+            self.assertEqual(self.client.get(prefix + bad).status_code, 404)
+        for bad in ("https://hdslb.com.evil.org", "https://nothdslb.com", "http://127.0.0.1",
+                    "file://hdslb.com/a", "https://hdslb.com@localhost", "http://evil.org\\@hdslb.com"):
+            self.assertEqual(self.client.get("/api/proxy/image", params={"url": bad}).status_code, 400)
+        md = f"![图]({prefix}{name})"
+        storage.update_task(tid, status="completed", summary_md=md)
+        self.assertEqual(self.client.get(root+"/export").text, md)
+        with zipfile.ZipFile(io.BytesIO(self.client.get(root+"/export?format=zip").content)) as archive:
+            self.assertEqual(archive.read("summary.md").decode(), f"![图](./frames/{name})")
+            self.assertEqual(archive.read("frames/"+name), b"jpg")
+
+    def test_pipeline(self):
+        self.assertEqual(self.client.post("/api/tasks", json={"url":"bad"}).status_code, 400)
+        with patch.object(bili, "fetch_video_meta", return_value=META), \
+             patch.object(bili, "fetch_subtitles", return_value=[]), \
+             patch.object(desktop, "notify_task_finished") as notify_mock, \
+             patch("backend.summarizer.AsyncOpenAI") as sdk:
+            message = SimpleNamespace(content=RAW)
+            sdk.return_value.__aenter__.return_value.chat.completions.create = AsyncMock(
+                return_value=SimpleNamespace(choices=[SimpleNamespace(message=message)]))
+            cfg = config.load_config()
+            cfg.llm.api_key = "test"
+            config.save_config(cfg)
+            payload = dict(url=URL, enable_audio=False, enable_vision=False)
+            self.assertEqual(self.client.post("/api/video/preview", json=payload).json()["cid"], 22)
+            tid = self.client.post("/api/tasks", json=payload).json()["task_id"]
+            stream = self.client.get(f"/api/tasks/{tid}/events")
+            events = [json.loads(line[6:]) for line in stream.text.splitlines() if line]
+            self.assertEqual(events[0]["type"], "snapshot")
+            self.assertEqual(events[-1]["status"], "completed")
+            self.assertTrue(self.client.post("/api/tasks", json=payload).json()["cached"])
+
+    def test_cancel(self):
+        async def slow(*args):
+            await asyncio.sleep(30)
+        with patch.object(bili, "fetch_video_meta", return_value=META), \
+             patch.object(bili, "fetch_subtitles", side_effect=slow):
+            tid = self.client.post("/api/tasks", json=REQ.model_dump()).json()["task_id"]
+            result = self.client.post(f"/api/tasks/{tid}/cancel")
+            self.assertEqual(result.json()["status"], "cancelled")
+
+    def test_summary(self):
+        md, tldr, keys, chapters = parse_summary(RAW, META)
+        self.assertNotIn("json-meta", md)
+        self.assertEqual((tldr, keys), ("总结", ["A"]))
+        self.assertEqual(chapters[0].jump_url, URL + "&t=2")
+        self.assertIn("# 正文", parse_summary("# 正文", META)[0])
+
+
+class Media(unittest.IsolatedAsyncioTestCase):
+    async def test_live_stream(self):
+        tmp = self.enterContext(tempfile.TemporaryDirectory(dir=Path(__file__).parent))
+        self.enterContext(patch.object(config, "DATA_DIR", Path(tmp)))
+        storage.init_db()
+        tid = storage.create_task(META, REQ).id
+        body = (await events(tid)).body_iterator
+        self.assertEqual(json.loads((await anext(body))[6:])["status"], "queued")
+        manager.log(tid, "subtitle", 12, "字幕", status="running")
+        manager.log(tid, "failed", 12, "错误", "error", status="failed", error="错误")
+        self.assertEqual(json.loads((await anext(body))[6:])["message"], "字幕")
+        self.assertEqual(json.loads((await anext(body))[6:])["status"], "failed")
+        with self.assertRaises(StopAsyncIteration):
+            await anext(body)
+        self.assertNotIn(tid, manager.subscribers)
+
+    async def test_redirects(self):
+        original = httpx.AsyncClient
+        def redirect(req):
+            if req.url.host == "b23.tv":
+                dest = URL if req.url.path == "/ok" else "http://127.0.0.1/"
+                return httpx.Response(302, headers={"Location":dest})
+            self.assertEqual(req.url.host, "www.bilibili.com")
+            return httpx.Response(200)
+        def create(**kwargs):
+            return original(transport=httpx.MockTransport(redirect), **kwargs)
+        with patch.object(httpx, "AsyncClient", side_effect=create):
+            self.assertEqual(await bili.parse_bilibili_url("b23.tv/ok"), (BV, None, 2))
+            with self.assertRaises(ValueError):
+                await bili.parse_bilibili_url("b23.tv/bad")
+
+    async def test_meta(self):
+        def view(req):
+            self.assertEqual(req.headers["cookie"], "SESSDATA=test")
+            if req.url.path.endswith("tags"):
+                return httpx.Response(200, json={"data":[{"tag_name":"Python"}]})
+            self.assertEqual(req.url.params["aid"], "123")
+            return httpx.Response(200, json={"data":dict(
+                bvid=BV, aid=123, owner={"name":"Up"}, pic="https://i.hdslb.com/a.jpg",
+                title="测试", pages=[dict(page=i, cid=11*i, duration=2*i, part=str(i)) for i in (1,2)])})
+        session = bili.client("test")
+        await session.aclose()
+        mock = httpx.AsyncClient(transport=httpx.MockTransport(view), cookies=session.cookies)
+        with patch.object(bili, "client", return_value=mock):
+            meta = await bili.fetch_video_meta("bilibili.com/video/av123", 2, "test")
+        self.assertEqual((meta.cid, meta.duration, meta.tags), (22, 4, ["Python"]))
+        self.assertTrue(meta.cover_proxy_url.endswith("https%3A%2F%2Fi.hdslb.com%2Fa.jpg"))
+
+    async def test_url(self):
+        self.assertEqual(await bili.parse_bilibili_url(URL), (BV, None, 2))
+        self.assertEqual(await bili.parse_bilibili_url("bilibili.com/video/av123/"), (None, 123, 1))
+        for bad in ("https://evilbilibili.com/video/"+BV, URL+"foo", "xyz"):
+            with self.assertRaises(ValueError):
+                await bili.parse_bilibili_url(bad)
+
+    async def test_subtitles(self):
+        images = {k: "https://i.hdslb.com/" + "a"*32 + ".png" for k in ("img_url","sub_url")}
+        subs = [{"lan":"en","subtitle_url":"//i.hdslb.com/en"},{"lan":"zh","subtitle_url":"//i.hdslb.com/zh"}]
+        async def request(req):
+            if req.url.path.endswith("nav"):
+                return httpx.Response(200, json={"data":{"wbi_img":images}})
+            if req.url.path.endswith("v2"):
+                self.assertEqual(len(req.url.params["w_rid"]), 32)
+                return httpx.Response(200, json={"data":{"subtitle":{"subtitles":subs}}})
+            self.assertEqual(req.url.path, "/zh")
+            return httpx.Response(200, json={"body":[{"from":1,"to":2,"content":"你好"}]})
+        with patch.object(bili, "client", return_value=httpx.AsyncClient(transport=httpx.MockTransport(request))):
+            self.assertEqual((await bili.fetch_subtitles(META))[0].text, "你好")
+        self.assertEqual(bili.parse_srt("1\n00:00:01,000 --> 00:00:02,000\nHi\n")[0].start, 1)
+
+    async def test_audio(self):
+        with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as tmp:
+            folder = Path(tmp)
+            audio = folder / "tone.wav"
+            await ffmpeg("-f", "lavfi", "-i", "sine=frequency=400:duration=1", audio)
+            replies = [httpx.Response(422), httpx.Response(200,json={"text":"测试"})]
+            async def handler(req):
+                self.assertIn(b"verbose_json" if len(replies)==2 else b"\r\njson\r\n", req.content)
+                return replies.pop(0)
+            client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+            with patch("backend.audio_asr.httpx.AsyncClient", return_value=client):
+                segments = await transcribe_audio(audio, folder, ASRConfig(api_key="test"), LLMConfig())
+            self.assertAlmostEqual(segments[0].end, 1, delta=.15)
+            self.assertFalse(replies)
+
+    async def test_frames(self):
+        with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as tmp:
+            folder = Path(tmp)
+            for i, x in enumerate([10, 10, 100, 10]):
+                im = Image.new("RGB", (160, 90))
+                ImageDraw.Draw(im).rectangle((x, 10, x+40, 80), fill="white")
+                im.save(folder / f"{i}.png")
+            video = folder / "sample.mp4"
+            await ffmpeg("-framerate", 1, "-i", folder / "%d.png", "-r", 10, "-pix_fmt", "yuv420p", video)
+            frames = await vision.extract_keyframes(video, folder, "123456789abc", META, 4, .05)
+            self.assertEqual(len(frames), 2)
+            self.assertTrue(all((folder / f.filename).is_file() for f in frames))
+            with patch.object(vision, "AsyncOpenAI", side_effect=RuntimeError("unsupported")):
+                result, warnings = await vision.analyze_keyframes(frames, folder, META, [],
+                                                                  VisionConfig(), LLMConfig(api_key="test"))
+            self.assertTrue(warnings and result[0].title)
